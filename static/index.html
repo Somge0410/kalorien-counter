@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#15803d">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Kalorien">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="icon" href="/static/icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/static/icons/icon-180.png">
+  <link rel="stylesheet" href="/static/style.css">
+  <title>Kalorien</title>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img src="/static/icons/icon.svg" alt="" width="28" height="28">
+      <span>Kalorien</span>
+    </div>
+    <button id="btn-settings" class="icon-btn" type="button" aria-label="Einstellungen">
+      <span id="user-initial" class="avatar">?</span>
+    </button>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-view="day" aria-selected="true">Tag</button>
+    <button type="button" role="tab" data-view="history" aria-selected="false">Verlauf</button>
+  </nav>
+
+  <main>
+    <section id="view-day">
+      <div class="daynav">
+        <button id="prev-day" class="icon-btn" type="button" aria-label="Vorheriger Tag">‹</button>
+        <button id="day-label" class="day-label" type="button" title="Zu heute springen"></button>
+        <button id="next-day" class="icon-btn" type="button" aria-label="Nächster Tag">›</button>
+      </div>
+
+      <div class="card summary" id="summary"></div>
+
+      <ul class="meal-list" id="meal-list"></ul>
+      <div class="empty" id="empty-day" hidden>
+        <p>Noch nichts eingetragen.</p>
+        <p class="muted">Tippe unten auf „Mahlzeit“, mach ein Foto – den Rest schätzt die KI.</p>
+      </div>
+    </section>
+
+    <section id="view-history" hidden>
+      <div class="card">
+        <h2 class="card-title">Letzte 30 Tage</h2>
+        <div id="chart" class="chart"></div>
+        <div id="history-stats" class="stat-row"></div>
+      </div>
+      <ul class="history-list" id="history-list"></ul>
+    </section>
+  </main>
+
+  <button id="fab" class="fab" type="button">
+    <span aria-hidden="true">＋</span> Mahlzeit
+  </button>
+
+  <!-- Mahlzeit erfassen -->
+  <dialog id="dlg-add" class="sheet">
+    <form id="form-add" novalidate>
+      <h2 tabindex="-1" autofocus>Mahlzeit erfassen</h2>
+
+      <label class="photo-pick" id="photo-pick">
+        <input type="file" id="add-photo" accept="image/*" hidden>
+        <img id="add-preview" alt="Vorschau" hidden>
+        <span class="photo-hint" id="photo-hint">
+          <span class="photo-icon" aria-hidden="true">📷</span>
+          Foto aufnehmen oder auswählen
+        </span>
+      </label>
+
+      <label class="field">
+        <span>Beschreibung <em>(optional)</em></span>
+        <textarea id="add-desc" rows="2" maxlength="1000"
+          placeholder="z. B. „halbe Portion gegessen“, „mit Sahnesoße“, „0,5 l Apfelschorle“"></textarea>
+      </label>
+
+      <div class="field">
+        <span>Mahlzeit</span>
+        <div class="chips" id="add-type">
+          <label><input type="radio" name="meal_type" value="fruehstueck"><span>Frühstück</span></label>
+          <label><input type="radio" name="meal_type" value="mittag"><span>Mittag</span></label>
+          <label><input type="radio" name="meal_type" value="abend"><span>Abend</span></label>
+          <label><input type="radio" name="meal_type" value="snack"><span>Snack</span></label>
+        </div>
+      </div>
+
+      <label class="field">
+        <span>Zeitpunkt</span>
+        <input type="datetime-local" id="add-time" required>
+      </label>
+
+      <div class="actions">
+        <button type="button" class="btn secondary" data-close>Abbrechen</button>
+        <button type="submit" class="btn primary" id="add-submit">Schätzen &amp; speichern</button>
+      </div>
+
+      <div class="busy" id="add-busy" hidden>
+        <div class="spinner"></div>
+        <p>Die KI schätzt die Kalorien …</p>
+        <p class="muted small">Das dauert meist 5–20 Sekunden.</p>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Details einer Mahlzeit -->
+  <dialog id="dlg-meal" class="sheet">
+    <div id="meal-detail"></div>
+    <div class="busy" id="meal-busy" hidden>
+      <div class="spinner"></div>
+      <p>Die KI schätzt neu …</p>
+    </div>
+  </dialog>
+
+  <!-- Einstellungen -->
+  <dialog id="dlg-settings" class="sheet">
+    <h2 tabindex="-1" autofocus>Einstellungen</h2>
+    <p class="muted" id="settings-user"></p>
+
+    <form id="form-settings" class="stack">
+      <label class="field">
+        <span>Anzeigename</span>
+        <input type="text" id="set-name" maxlength="60" required>
+      </label>
+      <label class="field">
+        <span>Tägliches Kalorienziel (kcal)</span>
+        <input type="number" id="set-goal" min="500" max="10000" step="50" inputmode="numeric" required>
+      </label>
+      <button type="submit" class="btn primary">Speichern</button>
+    </form>
+
+    <form id="form-ai" class="block">
+      <h3 class="block-title">KI-Schätzung</h3>
+      <label class="field">
+        <span>Modell</span>
+        <select id="ai-model"></select>
+      </label>
+      <p class="hint" id="ai-model-hint"></p>
+      <label class="field">
+        <span>Gründlichkeit</span>
+        <select id="ai-effort"></select>
+      </label>
+      <p class="hint">Gründlicher ist etwas genauer, dauert aber länger und kostet etwas mehr.
+        Gilt für alle Benutzer; bisherige Einträge behalten ihre Schätzung.</p>
+      <div class="stack"><button type="submit" class="btn secondary">KI-Einstellung speichern</button></div>
+    </form>
+
+    <details class="block">
+      <summary>Passwort ändern</summary>
+      <form id="form-password" class="stack">
+        <label class="field">
+          <span>Aktuelles Passwort</span>
+          <input type="password" id="pw-current" autocomplete="current-password" required>
+        </label>
+        <label class="field">
+          <span>Neues Passwort (mind. 8 Zeichen)</span>
+          <input type="password" id="pw-new" autocomplete="new-password" minlength="8" required>
+        </label>
+        <button type="submit" class="btn secondary">Passwort ändern</button>
+      </form>
+    </details>
+
+    <div class="stack">
+      <a class="btn secondary" href="/api/export.csv" download>Alle Einträge als CSV exportieren</a>
+      <button type="button" class="btn danger-outline" id="btn-logout">Abmelden</button>
+      <button type="button" class="btn ghost" data-close>Schließen</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>

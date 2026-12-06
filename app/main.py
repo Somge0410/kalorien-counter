@@ -1,0 +1,533 @@
+"""Kalorien-Tagebuch: Web-Server (FastAPI)."""
+
+import csv
+import io
+import json
+import sqlite3
+from contextlib import asynccontextmanager
+from datetime import date, datetime, timedelta
+
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, RedirectResponse, Response
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.sessions import SessionMiddleware
+
+from . import ai, auth, config, db, images
+
+MEAL_TYPES = ("fruehstueck", "mittag", "abend", "snack")
+TIME_FORMAT = "%Y-%m-%dT%H:%M"
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    db.init()
+    yield
+
+
+app = FastAPI(title="Kalorien", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+app.add_middleware(
+    SessionMiddleware,
+    secret_key=config.secret_key(),
+    session_cookie="kalorien_session",
+    max_age=config.SESSION_DAYS * 24 * 3600,
+    same_site="lax",
+    https_only=config.HTTPS_ONLY,
+)
+class RevalidatingStaticFiles(StaticFiles):
+    """Browser sollen nach einem Update sofort die neuen Dateien laden (ETag-Prüfung, meist nur 304)."""
+
+    def file_response(self, *args, **kwargs):
+        response = super().file_response(*args, **kwargs)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
+
+
+app.mount("/static", RevalidatingStaticFiles(directory=config.STATIC_DIR), name="static")
+
+limiter = auth.LoginLimiter()
+
+
+# ---------------------------------------------------------------- Hilfsfunktionen
+
+
+def now_local() -> str:
+    return datetime.now().strftime(TIME_FORMAT)
+
+
+def parse_time(value: str | None) -> str | None:
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value.strip()[:16], TIME_FORMAT).strftime(TIME_FORMAT)
+    except ValueError:
+        raise HTTPException(400, "Ungültiger Zeitpunkt.") from None
+
+
+def parse_day(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(400, "Ungültiges Datum.") from None
+
+
+def guess_meal_type(eaten_at: str) -> str:
+    hour = int(eaten_at[11:13])
+    if 4 <= hour < 11:
+        return "fruehstueck"
+    if 11 <= hour < 15:
+        return "mittag"
+    if 17 <= hour < 22:
+        return "abend"
+    return "snack"
+
+
+def user_out(row: sqlite3.Row) -> dict:
+    return {
+        "id": row["id"],
+        "username": row["username"],
+        "display_name": row["display_name"],
+        "daily_goal": row["daily_goal"],
+    }
+
+
+def meal_out(row: sqlite3.Row) -> dict:
+    image_url = thumb_url = None
+    if row["image_file"]:
+        version = row["image_file"][:8]
+        image_url = f"/api/meals/{row['id']}/image?v={version}"
+        thumb_url = f"/api/meals/{row['id']}/image?thumb=1&v={version}"
+    return {
+        "id": row["id"],
+        "eaten_at": row["eaten_at"],
+        "meal_type": row["meal_type"],
+        "description": row["description"] or "",
+        "image_url": image_url,
+        "thumb_url": thumb_url,
+        "status": row["status"],
+        "error": row["error"],
+        "is_food": None if row["is_food"] is None else bool(row["is_food"]),
+        "dish_name": row["dish_name"],
+        "kcal": row["kcal"],
+        "kcal_ai": row["kcal_ai"],
+        "kcal_min": row["kcal_min"],
+        "kcal_max": row["kcal_max"],
+        "protein_g": row["protein_g"],
+        "carbs_g": row["carbs_g"],
+        "fat_g": row["fat_g"],
+        "confidence": row["confidence"],
+        "items": json.loads(row["items_json"]) if row["items_json"] else [],
+        "notes": row["ai_notes"],
+        "model": row["ai_model"],
+        "model_label": ai.model_label(row["ai_model"]),
+    }
+
+
+def get_meal(conn: sqlite3.Connection, meal_id: int, user_id: int) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM meals WHERE id = ? AND user_id = ?", (meal_id, user_id)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Mahlzeit nicht gefunden.")
+    return row
+
+
+def ai_settings(conn: sqlite3.Connection) -> dict:
+    """Gewähltes KI-Modell und Gründlichkeit – aus den App-Einstellungen, sonst aus der .env."""
+    stored = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
+    return {
+        "model": stored.get("ai_model") or config.MODEL,
+        "effort": stored.get("ai_effort", config.EFFORT),
+    }
+
+
+def run_analysis(conn: sqlite3.Connection, meal: sqlite3.Row) -> None:
+    """Fragt die KI und speichert das Ergebnis (oder den Fehler) in der Mahlzeit."""
+    image_bytes = None
+    if meal["image_file"]:
+        path = config.IMAGE_DIR / meal["image_file"]
+        if path.is_file():
+            image_bytes = path.read_bytes()
+    settings = ai_settings(conn)
+    try:
+        result = ai.estimate(
+            image_bytes,
+            meal["description"],
+            meal["meal_type"],
+            meal["eaten_at"],
+            model=settings["model"],
+            effort=settings["effort"],
+        )
+    except ai.AIError as exc:
+        conn.execute(
+            "UPDATE meals SET status = 'error', error = ?, updated_at = datetime('now') WHERE id = ?",
+            (str(exc), meal["id"]),
+        )
+        conn.commit()
+        return
+
+    kcal = max(0, int(result["kcal_total"]))
+    conn.execute(
+        """UPDATE meals SET status = 'ok', error = NULL, is_food = ?, dish_name = ?,
+               kcal = ?, kcal_ai = ?, kcal_min = ?, kcal_max = ?,
+               protein_g = ?, carbs_g = ?, fat_g = ?, confidence = ?,
+               items_json = ?, ai_notes = ?, ai_model = ?, updated_at = datetime('now')
+           WHERE id = ?""",
+        (
+            int(bool(result["is_food"])),
+            result["dish_name"].strip()[:120],
+            kcal,
+            kcal,
+            max(0, int(result["kcal_min"])),
+            max(0, int(result["kcal_max"])),
+            round(float(result["protein_g"]), 1),
+            round(float(result["carbs_g"]), 1),
+            round(float(result["fat_g"]), 1),
+            result["confidence"],
+            json.dumps(result["items"], ensure_ascii=False),
+            result["notes"].strip(),
+            result.get("model"),
+            meal["id"],
+        ),
+    )
+    conn.commit()
+
+
+# ---------------------------------------------------------------- Anmeldung
+
+
+def current_user(request: Request, conn: sqlite3.Connection = Depends(db.get_db)) -> sqlite3.Row:
+    uid = request.session.get("uid")
+    if uid is None:
+        raise HTTPException(401, "Nicht angemeldet.")
+    row = conn.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+    if row is None or request.session.get("pw") != auth.session_marker(row["password_hash"]):
+        request.session.clear()
+        raise HTTPException(401, "Nicht angemeldet.")
+    return row
+
+
+class LoginIn(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=200)
+
+
+@app.post("/api/login")
+def login(body: LoginIn, request: Request, conn: sqlite3.Connection = Depends(db.get_db)):
+    ip = request.client.host if request.client else "?"
+    wait = limiter.blocked_for(ip)
+    if wait:
+        raise HTTPException(429, f"Zu viele Fehlversuche. Bitte in {wait // 60 + 1} Minuten erneut versuchen.")
+    row = conn.execute("SELECT * FROM users WHERE username = ?", (body.username.strip(),)).fetchone()
+    ok = auth.verify_password(body.password, row["password_hash"] if row else auth.DUMMY_HASH)
+    if not row or not ok:
+        limiter.failure(ip)
+        raise HTTPException(401, "Benutzername oder Passwort falsch.")
+    limiter.reset(ip)
+    request.session.clear()
+    request.session["uid"] = row["id"]
+    request.session["pw"] = auth.session_marker(row["password_hash"])
+    return user_out(row)
+
+
+@app.post("/api/logout")
+def logout(request: Request):
+    request.session.clear()
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def me(user: sqlite3.Row = Depends(current_user)):
+    return user_out(user)
+
+
+class SettingsIn(BaseModel):
+    display_name: str | None = Field(default=None, min_length=1, max_length=60)
+    daily_goal: int | None = Field(default=None, ge=500, le=10000)
+
+
+@app.put("/api/me")
+def update_me(body: SettingsIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    if body.display_name is not None:
+        conn.execute("UPDATE users SET display_name = ? WHERE id = ?", (body.display_name.strip(), user["id"]))
+    if body.daily_goal is not None:
+        conn.execute("UPDATE users SET daily_goal = ? WHERE id = ?", (body.daily_goal, user["id"]))
+    conn.commit()
+    return user_out(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
+
+
+class PasswordIn(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(min_length=8, max_length=200)
+
+
+@app.post("/api/me/password")
+def change_password(
+    body: PasswordIn, request: Request, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    if not auth.verify_password(body.current, user["password_hash"]):
+        raise HTTPException(400, "Aktuelles Passwort ist falsch.")
+    new_hash = auth.hash_password(body.new)
+    conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (new_hash, user["id"]))
+    conn.commit()
+    request.session["pw"] = auth.session_marker(new_hash)
+    return {"ok": True}
+
+
+# ---------------------------------------------------------------- KI-Einstellungen
+
+
+@app.get("/api/ai-settings")
+def get_ai_settings(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    current = ai_settings(conn)
+    models = [{"id": key, "label": label, "hint": hint} for key, (label, hint) in ai.MODELS.items()]
+    if current["model"] not in ai.MODELS:
+        models.append({"id": current["model"], "label": current["model"], "hint": "Eigenes Modell aus der .env."})
+    efforts = [{"id": key, "label": label} for key, label in ai.EFFORTS.items()]
+    if current["effort"] not in ai.EFFORTS:
+        efforts.append({"id": current["effort"], "label": "Standard des Modells"})
+    return {**current, "models": models, "efforts": efforts}
+
+
+class AISettingsIn(BaseModel):
+    model: str = Field(max_length=100)
+    effort: str = Field(max_length=20)
+
+
+@app.put("/api/ai-settings")
+def put_ai_settings(body: AISettingsIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    if body.model not in ai.MODELS and body.model != config.MODEL:
+        raise HTTPException(400, "Unbekanntes Modell.")
+    if body.effort not in ai.EFFORTS and body.effort != config.EFFORT:
+        raise HTTPException(400, "Unbekannte Gründlichkeit.")
+    conn.executemany(
+        "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        [("ai_model", body.model), ("ai_effort", body.effort)],
+    )
+    conn.commit()
+    return get_ai_settings(user, conn)
+
+
+# ---------------------------------------------------------------- Mahlzeiten
+
+
+@app.post("/api/meals")
+def create_meal(
+    photo: UploadFile | None = File(default=None),
+    description: str = Form(default=""),
+    eaten_at: str = Form(default=""),
+    meal_type: str = Form(default=""),
+    user=Depends(current_user),
+    conn: sqlite3.Connection = Depends(db.get_db),
+):
+    description = description.strip()[:1000]
+    image_file = None
+    if photo is not None:
+        data = photo.file.read(config.MAX_UPLOAD_BYTES + 1)
+        if len(data) > config.MAX_UPLOAD_BYTES:
+            raise HTTPException(413, "Das Foto ist zu groß (max. 25 MB).")
+        if data:
+            try:
+                image_file = images.save_upload(data)
+            except images.ImageError as exc:
+                raise HTTPException(400, str(exc)) from None
+    if not image_file and not description:
+        raise HTTPException(400, "Bitte ein Foto oder eine Beschreibung angeben.")
+
+    eaten_at = parse_time(eaten_at) or now_local()
+    if meal_type not in MEAL_TYPES:
+        meal_type = guess_meal_type(eaten_at)
+
+    cur = conn.execute(
+        "INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file) VALUES (?, ?, ?, ?, ?)",
+        (user["id"], eaten_at, meal_type, description or None, image_file),
+    )
+    conn.commit()
+    meal = get_meal(conn, cur.lastrowid, user["id"])
+    run_analysis(conn, meal)
+    return meal_out(get_meal(conn, meal["id"], user["id"]))
+
+
+class MealUpdate(BaseModel):
+    kcal: int | None = Field(default=None, ge=0, le=20000)
+    dish_name: str | None = Field(default=None, max_length=120)
+    description: str | None = Field(default=None, max_length=1000)
+    eaten_at: str | None = None
+    meal_type: str | None = None
+
+
+@app.patch("/api/meals/{meal_id}")
+def update_meal(
+    meal_id: int, body: MealUpdate, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    get_meal(conn, meal_id, user["id"])
+    changes = body.model_dump(exclude_unset=True)
+    if "eaten_at" in changes:
+        changes["eaten_at"] = parse_time(changes["eaten_at"])
+        if changes["eaten_at"] is None:
+            raise HTTPException(400, "Ungültiger Zeitpunkt.")
+    if "meal_type" in changes and changes["meal_type"] not in MEAL_TYPES:
+        raise HTTPException(400, "Ungültige Mahlzeit-Art.")
+    if "kcal" in changes and changes["kcal"] is None:
+        raise HTTPException(400, "Bitte einen Kalorienwert angeben.")
+    if "description" in changes:
+        changes["description"] = (changes["description"] or "").strip() or None
+    if "dish_name" in changes:
+        changes["dish_name"] = (changes["dish_name"] or "").strip() or None
+    if changes:
+        assignments = ", ".join(f"{column} = ?" for column in changes)
+        conn.execute(
+            f"UPDATE meals SET {assignments}, updated_at = datetime('now') WHERE id = ?",
+            (*changes.values(), meal_id),
+        )
+        conn.commit()
+    return meal_out(get_meal(conn, meal_id, user["id"]))
+
+
+class ReanalyzeIn(BaseModel):
+    description: str | None = Field(default=None, max_length=1000)
+
+
+@app.post("/api/meals/{meal_id}/analyze")
+def reanalyze_meal(
+    meal_id: int, body: ReanalyzeIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    meal = get_meal(conn, meal_id, user["id"])
+    if body.description is not None:
+        description = body.description.strip() or None
+        if not description and not meal["image_file"]:
+            raise HTTPException(400, "Ohne Foto wird eine Beschreibung gebraucht.")
+        conn.execute("UPDATE meals SET description = ? WHERE id = ?", (description, meal_id))
+        conn.commit()
+        meal = get_meal(conn, meal_id, user["id"])
+    run_analysis(conn, meal)
+    return meal_out(get_meal(conn, meal_id, user["id"]))
+
+
+@app.delete("/api/meals/{meal_id}")
+def delete_meal(meal_id: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    meal = get_meal(conn, meal_id, user["id"])
+    conn.execute("DELETE FROM meals WHERE id = ?", (meal_id,))
+    conn.commit()
+    images.delete(meal["image_file"])
+    return {"ok": True}
+
+
+@app.get("/api/meals/{meal_id}/image")
+def meal_image(
+    meal_id: int, thumb: int = 0, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    meal = get_meal(conn, meal_id, user["id"])
+    if not meal["image_file"]:
+        raise HTTPException(404, "Kein Foto vorhanden.")
+    name = images.thumb_name(meal["image_file"]) if thumb else meal["image_file"]
+    path = config.IMAGE_DIR / name
+    if not path.is_file():
+        raise HTTPException(404, "Foto-Datei fehlt.")
+    return FileResponse(
+        path, media_type="image/jpeg", headers={"Cache-Control": "private, max-age=31536000, immutable"}
+    )
+
+
+# ---------------------------------------------------------------- Übersicht & Verlauf
+
+
+@app.get("/api/days/{day}")
+def day_view(day: str, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    d = parse_day(day)
+    rows = conn.execute(
+        "SELECT * FROM meals WHERE user_id = ? AND eaten_at >= ? AND eaten_at < ? ORDER BY eaten_at, id",
+        (user["id"], d.isoformat(), (d + timedelta(days=1)).isoformat()),
+    ).fetchall()
+    meals = [meal_out(r) for r in rows]
+    counted = [m for m in meals if m["kcal"] is not None]
+    return {
+        "date": d.isoformat(),
+        "goal": user["daily_goal"],
+        "total_kcal": sum(m["kcal"] for m in counted),
+        "protein_g": round(sum(m["protein_g"] or 0 for m in counted)),
+        "carbs_g": round(sum(m["carbs_g"] or 0 for m in counted)),
+        "fat_g": round(sum(m["fat_g"] or 0 for m in counted)),
+        "meals": meals,
+    }
+
+
+@app.get("/api/stats")
+def stats(end: str | None = None, days: int = 30, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    days = max(1, min(days, 366))
+    end_day = parse_day(end) if end else date.today()
+    start_day = end_day - timedelta(days=days - 1)
+    rows = conn.execute(
+        """SELECT substr(eaten_at, 1, 10) AS day, SUM(kcal) AS kcal, COUNT(*) AS meals
+           FROM meals WHERE user_id = ? AND eaten_at >= ? AND eaten_at < ?
+           GROUP BY day""",
+        (user["id"], start_day.isoformat(), (end_day + timedelta(days=1)).isoformat()),
+    ).fetchall()
+    by_day = {r["day"]: r for r in rows}
+    result = []
+    for i in range(days):
+        d = (start_day + timedelta(days=i)).isoformat()
+        r = by_day.get(d)
+        result.append({"date": d, "kcal": (r["kcal"] or 0) if r else 0, "meals": r["meals"] if r else 0})
+    return {"goal": user["daily_goal"], "days": result}
+
+
+@app.get("/api/export.csv")
+def export_csv(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    rows = conn.execute("SELECT * FROM meals WHERE user_id = ? ORDER BY eaten_at, id", (user["id"],)).fetchall()
+    buf = io.StringIO()
+    buf.write("﻿")  # damit Excel die Umlaute erkennt
+    writer = csv.writer(buf, delimiter=";")
+    writer.writerow(
+        ["Datum", "Uhrzeit", "Mahlzeit", "Gericht", "kcal", "kcal (KI)", "kcal min", "kcal max",
+         "Eiweiß g", "Kohlenhydrate g", "Fett g", "Sicherheit", "Beschreibung", "Bestandteile", "KI-Hinweis"]
+    )
+
+    def num(value):
+        return "" if value is None else str(round(value))
+
+    for r in rows:
+        items = json.loads(r["items_json"]) if r["items_json"] else []
+        writer.writerow(
+            [
+                r["eaten_at"][:10],
+                r["eaten_at"][11:16],
+                ai.MEAL_TYPE_LABELS.get(r["meal_type"], r["meal_type"]),
+                r["dish_name"] or "",
+                num(r["kcal"]),
+                num(r["kcal_ai"]),
+                num(r["kcal_min"]),
+                num(r["kcal_max"]),
+                num(r["protein_g"]),
+                num(r["carbs_g"]),
+                num(r["fat_g"]),
+                r["confidence"] or "",
+                r["description"] or "",
+                ", ".join(f"{i['name']} ({i['portion']}, {i['kcal']} kcal)" for i in items),
+                r["ai_notes"] or "",
+            ]
+        )
+    filename = f"kalorien-{user['username']}-{date.today().isoformat()}.csv"
+    return Response(
+        buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ---------------------------------------------------------------- Seiten
+
+
+@app.api_route("/", methods=["GET", "HEAD"], include_in_schema=False)
+def index(request: Request):
+    if request.session.get("uid") is None:
+        return RedirectResponse("/login", status_code=303)
+    return FileResponse(config.STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/login", include_in_schema=False)
+def login_page():
+    return FileResponse(config.STATIC_DIR / "login.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.api_route("/healthz", methods=["GET", "HEAD"], include_in_schema=False)
+def healthz():
+    return {"ok": True}
