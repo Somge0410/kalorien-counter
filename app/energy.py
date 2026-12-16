@@ -4,10 +4,13 @@ Verbrauch pro Tag = Grundumsatz + Aktivität + Verdauung
 - Grundumsatz: nach Mifflin-St Jeor aus den Körperdaten (sonst „Ruheenergie“ aus Health)
 - Aktivität:   „Aktive Energie“ aus Health; fehlt sie, wird ein leicht aktiver Tag angenommen
 - Verdauung:   etwa 10 % der gegessenen Kalorien
+
+Für den laufenden Tag zählt der Grundumsatz nur bis zur aktuellen Uhrzeit, damit die Bilanz
+„bisher“ zu dem passt, was bis jetzt gegessen wurde.
 """
 
 import sqlite3
-from datetime import date, timedelta
+from datetime import date, datetime, time, timedelta
 
 KCAL_PER_KG = 7700  # Faustregel: 1 kg Körpergewicht ≈ 7.700 kcal
 DIGESTION_SHARE = 0.10
@@ -28,9 +31,23 @@ def _avg(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
-def summarize(conn: sqlite3.Connection, user: sqlite3.Row, start: date, days: int, today: date | None = None) -> dict:
+def day_fraction(today: date, now: datetime) -> float:
+    """Wie viel vom Tag schon vorbei ist (0 bis 1)."""
+    seconds = (now - datetime.combine(today, time())).total_seconds()
+    return min(max(seconds / 86400, 0.0), 1.0)
+
+
+def summarize(
+    conn: sqlite3.Connection,
+    user: sqlite3.Row,
+    start: date,
+    days: int,
+    today: date | None = None,
+    now: datetime | None = None,
+) -> dict:
     """Tageswerte und Summen für einen Zeitraum. Zukünftige Tage und der laufende Tag zählen nicht mit."""
-    today = today or date.today()
+    now = now or datetime.now()
+    today = today or now.date()
     end = start + timedelta(days=days)
 
     meals = {
@@ -85,6 +102,10 @@ def summarize(conn: sqlite3.Connection, user: sqlite3.Row, start: date, days: in
             resting, resting_source = h["resting_kcal"], "health"
         else:
             resting, resting_source = None, None
+        resting_day = resting
+        if d == today and resting_source == "profil":
+            # Heute erst der Grundumsatz bis jetzt (die Ruheenergie aus Health ist schon ein „bis jetzt“-Wert)
+            resting = round(resting * day_fraction(today, now))
 
         active_measured = h["active_kcal"] if h and h["active_kcal"] is not None else None
         expenditure = active = None
@@ -113,6 +134,7 @@ def summarize(conn: sqlite3.Connection, user: sqlite3.Row, start: date, days: in
                 "carbs_g": round(m["carbs"] or 0) if m else 0,
                 "fat_g": round(m["fat"] or 0) if m else 0,
                 "resting_kcal": resting,
+                "resting_day_kcal": resting_day,
                 "resting_source": resting_source,
                 "active_kcal": active,
                 "active_measured": active_measured is not None,

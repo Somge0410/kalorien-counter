@@ -248,7 +248,7 @@ function renderActivity(data) {
   el.innerHTML = `
     <div class="act-head">
       <div class="act-num">
-        <span class="act-label">Verbrauch${isToday ? " heute" : ""}</span>
+        <span class="act-label">Verbrauch${isToday ? " bisher" : ""}</span>
         <strong>${fmt(e.expenditure)} <small>kcal</small></strong>
       </div>
       ${
@@ -260,7 +260,9 @@ function renderActivity(data) {
             </div>`
       }
     </div>
-    <div class="act-parts">Grundumsatz ${fmt(e.resting_kcal)} · Aktivität ${fmt(e.active_kcal)}${
+    <div class="act-parts">Grundumsatz ${fmt(e.resting_kcal)}${
+      isToday && e.resting_day_kcal !== e.resting_kcal ? ` von ${fmt(e.resting_day_kcal)}` : ""
+    } · Aktivität ${fmt(e.active_kcal)}${
       e.active_measured ? "" : " (geschätzt)"
     } · Verdauung ${fmt(e.digestion_kcal)}</div>
     <div class="act-foot">

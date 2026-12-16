@@ -22,6 +22,10 @@ ALIASES = {
 }
 DATE_KEYS = ("date", "datum", "tag", "day")
 
+# Nur Schritte sind in Health ganze Zahlen: Bei ihnen ist "8.432" oder "8,432" ein Tausendertrenner.
+# Energie hat in Health immer Nachkommastellen – ein deutsches iPhone schickt 2,884 kcal als "2,884".
+THOUSANDS_FIELDS = {"steps"}
+
 
 def save(conn: sqlite3.Connection, user_id: int, day: date, values: dict, source: str) -> None:
     """Speichert die angegebenen Felder (None löscht ein Feld). Andere Felder des Tages bleiben."""
@@ -57,20 +61,20 @@ def latest_weight(conn: sqlite3.Connection, user_id: int) -> float | None:
 # ---------------------------------------------------------------- Kurzbefehl
 
 
-def parse_number(value, integer: bool, combine: str = "sum") -> float | None:
+def parse_number(value, thousands: bool, combine: str = "sum") -> float | None:
     """Liest Zahlen so, wie Kurzbefehle sie schicken: 523.4, "523,4", "8.432", "72,5 kg", Listen …"""
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
         return float(value) if math.isfinite(value) else None
     if isinstance(value, list):
-        numbers = [n for n in (parse_number(v, integer, combine) for v in value) if n is not None]
+        numbers = [n for n in (parse_number(v, thousands, combine) for v in value) if n is not None]
     else:
         numbers = []
         for part in re.split(r"[\n;]+", str(value)):
             match = re.search(r"\d[\d.,'\s  ]*", part)
             if match:
-                number = _to_float(match.group(0), integer)
+                number = _to_float(match.group(0), thousands)
                 if number is not None:
                     numbers.append(number)
     if not numbers:
@@ -78,12 +82,12 @@ def parse_number(value, integer: bool, combine: str = "sum") -> float | None:
     return sum(numbers) if combine == "sum" else numbers[0]
 
 
-def _to_float(text: str, integer: bool) -> float | None:
+def _to_float(text: str, thousands: bool) -> float | None:
     text = re.sub(r"[\s'  ]", "", text).rstrip(".,")
     if "," in text and "." in text:
         decimal = "," if text.rfind(",") > text.rfind(".") else "."
         text = text.replace("." if decimal == "," else ",", "").replace(decimal, ".")
-    elif re.fullmatch(r"\d{1,3}([.,]\d{3})+", text) and integer:
+    elif re.fullmatch(r"\d{1,3}([.,]\d{3})+", text) and thousands:
         text = text.replace(".", "").replace(",", "")  # Tausenderpunkte: 8.432 Schritte
     else:
         text = text.replace(",", ".")
@@ -135,9 +139,10 @@ def parse_import(data: dict, today: date) -> tuple[date, dict, list[str]]:
         key = next((k for k in ALIASES[field] if k in lowered), None)
         if key is None:
             continue
-        number = parse_number(lowered[key], integer, combine="sum" if integer else "first")
-        if integer and number is not None and not low <= number <= high:
-            # "12,844" kann 12.844 (Tausender) oder 12,844 (Komma) sein: dann die Lesart, die passt
+        thousands = field in THOUSANDS_FIELDS
+        number = parse_number(lowered[key], thousands, combine="sum" if integer else "first")
+        if thousands and number is not None and not low <= number <= high:
+            # Passt die Lesart mit Tausendertrenner nicht, die mit Dezimalkomma versuchen
             decimal = parse_number(lowered[key], False, combine="sum")
             if decimal is not None and low <= decimal <= high:
                 number = decimal
