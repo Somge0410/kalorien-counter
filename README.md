@@ -8,6 +8,8 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 🔢 Schätzung mit Kalorien, Spanne, Eiweiß/Kohlenhydraten/Fett und den einzelnen Bestandteilen
 - ✏️ Werte korrigieren oder mit einem Hinweis neu schätzen lassen
 - 🔁 Häufige Gerichte mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten
+- ▥ Verpacktes per Barcode: genaue Nährwerte von Open Food Facts, ohne KI-Kosten
+- 🍽️ Gemeinsam gegessen: einmal fotografieren, bei beiden eintragen – jeder mit eigener Portion
 - 🎯 Kalorienziel aus dem echten Verbrauch ausrechnen lassen, Eiweißziel mit Fortschrittsbalken
 - 📅 Tagesansicht mit Kalorienziel, Verlauf der letzten 30 Tage, CSV-Export für Excel
 - ⚖️ Gewichtsverlauf: gewogenes Gewicht neben dem, was die Kalorienbilanz erwarten lässt
@@ -220,6 +222,21 @@ Gut zu wissen:
 - Für die Frau: eigener Schlüssel aus ihrem Login, eigener Kurzbefehl auf ihrem iPhone.
 - Auf Android gibt es keinen solchen Kurzbefehl – dort die Werte von Hand eintragen.
 
+## Barcode und gemeinsames Essen
+
+**Verpackungen:** Im Dialog „Mahlzeit erfassen“ auf *Barcode scannen* tippen und den Strichcode
+fotografieren (nah ran, scharf) – oder die Nummer darunter eintippen. Die App liest den Code auf dem
+Pi und holt die Nährwerte pro 100 g/ml bei [Open Food Facts](https://world.openfoodfacts.org), einer
+freien Datenbank. Dann die Menge eingeben oder antippen (Portion, 100 g, ganze Packung) – fertig,
+ohne KI und ohne Kosten. Geschickt wird nur die Barcode-Nummer; das Foto bleibt nicht gespeichert,
+gefundene Produkte merkt sich die App 30 Tage. Fehlt ein Produkt dort, einfach normal ein Foto
+vom Essen machen.
+
+**Gemeinsam gegessen:** Beim Eintragen unter *Gemeinsam gegessen?* den anderen Benutzer wählen
+und dessen Portion im Vergleich zur eigenen (½ bis 1½). Die KI schätzt einmal – die eigene Portion
+auf dem Foto –, und der andere bekommt die Mahlzeit mit umgerechneten Werten und eigenem Foto ins
+eigene Tagebuch. Dort lässt sie sich wie jede andere korrigieren oder löschen.
+
 ## Ziele
 
 Unter Einstellungen → **„Ziele ausrechnen lassen“** schlägt die App Kalorienziele vor – zum Halten,
@@ -338,6 +355,9 @@ sudo systemctl start kalorien
 - Fotos werden auf dem Pi verkleinert und ohne Metadaten (z. B. GPS-Position) gespeichert.
 - Zur Schätzung wird das Foto mit der Beschreibung an die Anthropic-API geschickt.
   Gespeichert wird alles nur auf deinem Pi.
+- Beim Barcode wird nur die Nummer an Open Food Facts geschickt, nicht das Foto.
+- „Gemeinsam gegessen“ legt einen Eintrag im Tagebuch des anderen Benutzers an. Sonst sieht
+  jeder nur seine eigenen Einträge; die App zeigt die Namen der anderen Benutzer für die Auswahl.
 - Passwörter werden nur als sicherer Hash (scrypt) gespeichert. Nach 5 falschen
   Anmeldeversuchen wird für 15 Minuten gesperrt.
 

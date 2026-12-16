@@ -690,3 +690,36 @@ dialog.sheet:has(.busy:not([hidden])) { overflow: hidden; }
   background: var(--soft); border-radius: 12px;
 }
 .ai-costs li small { grid-column: 1 / -1; color: var(--muted); font-size: 0.8rem; }
+
+/* Verpackung per Barcode */
+.barcode-open {
+  display: flex; align-items: center; gap: 12px; width: 100%; margin: 0 0 16px; padding: 10px 14px;
+  background: var(--soft); border: 1px solid var(--line); border-radius: 14px; color: var(--text);
+  font: inherit; text-align: left; cursor: pointer;
+}
+.barcode-open small { display: block; color: var(--muted); font-size: 0.8rem; }
+.barcode-icon { font-size: 1.6rem; line-height: 1; }
+.barcode-pick { min-height: 120px; }
+.inline-row { display: flex; gap: 8px; }
+.inline-row input { flex: 1; min-width: 0; }
+.product-card {
+  display: flex; flex-direction: column; gap: 4px; padding: 12px 14px; margin-bottom: 14px;
+  background: var(--soft); border-radius: 14px;
+}
+.preset-chips { display: flex; flex-wrap: wrap; gap: 8px; margin: -4px 0 10px; }
+.preset-chips button {
+  padding: 8px 14px; border-radius: 999px; background: var(--soft); border: 1px solid transparent;
+  color: var(--text); font: inherit; font-weight: 600; font-size: 0.9rem; cursor: pointer;
+}
+.preset-chips button.active { background: var(--accent-soft); color: var(--accent-strong); border-color: var(--accent); }
+.product-sum { font-weight: 600; margin: 4px 0; }
+.link-btn {
+  background: none; border: 0; padding: 4px 0; color: var(--accent-strong); font: inherit; cursor: pointer;
+  text-decoration: underline;
+}
+
+/* Gemeinsam gegessen */
+.share-portion { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.share-label { font-size: 0.9rem; color: var(--muted); }
+.share-portion .hint { margin: 0; }
+.note p { white-space: pre-line; }

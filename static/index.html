@@ -107,6 +107,11 @@
         </span>
       </label>
 
+      <button type="button" class="barcode-open" id="barcode-open">
+        <span class="barcode-icon" aria-hidden="true">▥</span>
+        <span>Aus der Packung? <b>Barcode scannen</b><small>Genaue Werte von Open Food Facts, ohne KI-Kosten</small></span>
+      </button>
+
       <label class="field">
         <span>Beschreibung <em>(optional)</em></span>
         <textarea id="add-desc" rows="2" maxlength="1000"
@@ -128,6 +133,23 @@
         <input type="datetime-local" id="add-time" required>
       </label>
 
+      <div class="field share" id="add-share" hidden>
+        <span>Gemeinsam gegessen?</span>
+        <select id="add-share-user"></select>
+        <div class="share-portion" id="add-share-portion" hidden>
+          <span class="share-label">Portion von <b id="add-share-name"></b> im Vergleich zu deiner</span>
+          <div class="chips">
+            <label><input type="radio" name="share_factor" value="0.5"><span>½</span></label>
+            <label><input type="radio" name="share_factor" value="0.75"><span>¾</span></label>
+            <label><input type="radio" name="share_factor" value="1" checked><span>gleich viel</span></label>
+            <label><input type="radio" name="share_factor" value="1.25"><span>1¼</span></label>
+            <label><input type="radio" name="share_factor" value="1.5"><span>1½</span></label>
+          </div>
+          <p class="hint">Die KI schätzt einmal (deine Portion); <span class="share-name"></span> bekommt den
+            Eintrag mit eigener Portion ins eigene Tagebuch.</p>
+        </div>
+      </div>
+
       <div class="actions">
         <button type="button" class="btn secondary" data-close>Abbrechen</button>
         <button type="submit" class="btn primary" id="add-submit">Schätzen &amp; speichern</button>
@@ -137,6 +159,58 @@
         <div class="spinner"></div>
         <p>Die KI schätzt die Kalorien …</p>
         <p class="muted small">Das dauert meist 5–20 Sekunden.</p>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Verpackung per Barcode -->
+  <dialog id="dlg-barcode" class="sheet">
+    <form id="form-barcode" novalidate>
+      <h2 tabindex="-1" autofocus>Verpackung scannen</h2>
+
+      <div id="barcode-find">
+        <label class="photo-pick barcode-pick">
+          <input type="file" id="barcode-photo" accept="image/*" capture="environment" hidden>
+          <span class="photo-hint">
+            <span class="photo-icon" aria-hidden="true">▥</span>
+            Barcode fotografieren
+          </span>
+        </label>
+        <p class="hint">Nah ran, der Strichcode scharf und möglichst gerade im Bild. Das Foto wird nicht gespeichert.</p>
+        <div class="field">
+          <span>… oder die Nummer unter dem Strichcode eintippen</span>
+          <div class="inline-row">
+            <input type="text" id="barcode-code" inputmode="numeric" maxlength="14" autocomplete="off"
+              placeholder="z. B. 4006381333931">
+            <button type="button" class="btn secondary" id="barcode-search">Suchen</button>
+          </div>
+        </div>
+        <p class="hint warn-text" id="barcode-error" hidden></p>
+      </div>
+
+      <div id="barcode-product" hidden>
+        <div class="product-card">
+          <strong id="product-name"></strong>
+          <span class="muted small" id="product-meta"></span>
+        </div>
+        <label class="field">
+          <span>Wie viel? (in <span id="product-unit">g</span>)</span>
+          <input type="text" id="product-amount" inputmode="decimal" autocomplete="off">
+        </label>
+        <div class="preset-chips" id="product-presets"></div>
+        <p class="product-sum" id="product-sum"></p>
+        <p class="hint" id="product-when"></p>
+        <button type="button" class="link-btn" id="barcode-again">Andere Packung scannen</button>
+      </div>
+
+      <div class="actions">
+        <button type="button" class="btn secondary" data-close>Abbrechen</button>
+        <button type="submit" class="btn primary" id="barcode-submit" disabled>Eintragen</button>
+      </div>
+
+      <div class="busy" id="barcode-busy" hidden>
+        <div class="spinner"></div>
+        <p>Suche die Packung …</p>
       </div>
     </form>
   </dialog>

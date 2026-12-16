@@ -98,6 +98,13 @@ CREATE TABLE IF NOT EXISTS ai_usage (
 );
 
 CREATE INDEX IF NOT EXISTS ai_usage_time ON ai_usage(created_at);
+
+-- Zwischenspeicher für Open Food Facts (data_json NULL = Barcode unbekannt)
+CREATE TABLE IF NOT EXISTS products (
+    code       TEXT PRIMARY KEY,
+    data_json  TEXT,
+    fetched_at TEXT NOT NULL
+);
 """
 
 # Spalten, die nach der ersten Version dazugekommen sind – werden in bestehende Datenbanken eingefügt.

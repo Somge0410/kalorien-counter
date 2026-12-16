@@ -378,9 +378,34 @@ function openAddDialog() {
   const type = guessMealType(time);
   $$('input[name="meal_type"]').forEach((r) => (r.checked = r.value === type));
   state.addTouched = false;
+  updateShare();
   setBusy($("#dlg-add"), $("#add-busy"), false);
   $("#dlg-add").showModal();
   loadQuick();
+}
+
+/* „Gemeinsam gegessen“: die anderen Benutzer für die Auswahl */
+async function loadHousehold() {
+  try {
+    state.household = await api("/api/household");
+  } catch {
+    state.household = [];
+  }
+  const people = state.household || [];
+  $("#add-share").hidden = people.length === 0;
+  $("#add-share-user").innerHTML =
+    '<option value="">Nein, nur für mich</option>' +
+    people.map((p) => `<option value="${p.id}">Ja, mit ${esc(p.name)}</option>`).join("");
+}
+
+function updateShare() {
+  const id = $("#add-share-user").value;
+  const person = (state.household || []).find((p) => String(p.id) === id);
+  $("#add-share-portion").hidden = !person;
+  if (person) {
+    $("#add-share-name").textContent = person.name;
+    $$("#add-share .share-name").forEach((el) => (el.textContent = person.name));
+  }
 }
 
 /* „Nochmal essen“: häufige Gerichte mit einem Tipp eintragen, ohne neue KI-Schätzung */
@@ -467,6 +492,11 @@ async function onAddSubmit(event) {
   form.append("description", description);
   form.append("eaten_at", eatenAt);
   form.append("meal_type", type);
+  const shareWith = $("#add-share-user").value;
+  if (shareWith) {
+    form.append("share_with", shareWith);
+    form.append("share_factor", ($('input[name="share_factor"]:checked') || {}).value || "1");
+  }
 
   const dialog = $("#dlg-add");
   setBusy(dialog, $("#add-busy"), true);
@@ -478,9 +508,166 @@ async function onAddSubmit(event) {
     showView("day");
     await loadDay();
     openMealDialog(meal);
-    if (meal.status === "ok") toast(`${fmt(meal.kcal)} kcal gespeichert`);
+    const shared = meal.shared
+      ? meal.shared.kcal != null
+        ? ` · bei ${meal.shared.name}: ${fmt(meal.shared.kcal)} kcal`
+        : ` · auch bei ${meal.shared.name} eingetragen`
+      : "";
+    if (meal.status === "ok") toast(`${fmt(meal.kcal)} kcal gespeichert${shared}`);
+    else if (shared) toast(`Auch bei ${meal.shared.name} eingetragen – dort bitte neu schätzen lassen`, true);
   } catch (err) {
     setBusy(dialog, $("#add-busy"), false);
+    toast(err.message, true);
+  }
+}
+
+/* ================================================================ Verpackung (Barcode) */
+
+function openBarcodeDialog() {
+  state.product = null;
+  $("#form-barcode").reset();
+  $("#barcode-find").hidden = false;
+  $("#barcode-product").hidden = true;
+  $("#barcode-submit").disabled = true;
+  showBarcodeError("");
+  setBusy($("#dlg-barcode"), $("#barcode-busy"), false);
+  $("#dlg-barcode").showModal();
+}
+
+function showBarcodeError(message) {
+  const el = $("#barcode-error");
+  el.textContent = message || "";
+  el.hidden = !message;
+}
+
+async function onBarcodePhoto(event) {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  if (!file) return;
+  const blob = await shrinkImage(file, 2000, 0.92);
+  const form = new FormData();
+  form.append("photo", blob, "barcode.jpg");
+  await findProduct(() => api("/api/products/scan", { method: "POST", form }));
+}
+
+async function onBarcodeSearch() {
+  const code = $("#barcode-code").value.replace(/\D/g, "");
+  if (![8, 12, 13, 14].includes(code.length)) {
+    showBarcodeError("Bitte die 8 oder 13 Ziffern unter dem Strichcode eingeben.");
+    return;
+  }
+  await findProduct(async () => ({ code, product: await api(`/api/products/${code}`) }));
+}
+
+async function findProduct(request) {
+  const dialog = $("#dlg-barcode");
+  showBarcodeError("");
+  setBusy(dialog, $("#barcode-busy"), true);
+  try {
+    const result = await request();
+    $("#barcode-code").value = result.code;
+    if (result.product) showProduct(result.product);
+    else showBarcodeError(`Nummer ${result.code}: ${result.error}`);
+  } catch (err) {
+    showBarcodeError(err.message);
+  } finally {
+    setBusy(dialog, $("#barcode-busy"), false);
+  }
+}
+
+function addFormChoice() {
+  const time = $("#add-time").value || nowLocal();
+  const type = ($('input[name="meal_type"]:checked') || {}).value || guessMealType(time);
+  return { time, type };
+}
+
+function showProduct(p) {
+  state.product = p;
+  $("#barcode-find").hidden = true;
+  $("#barcode-product").hidden = false;
+  $("#product-name").textContent = p.name;
+  $("#product-meta").textContent = [p.brand, p.quantity, `${fmt(p.kcal_100)} kcal pro 100 ${p.unit}`]
+    .filter(Boolean)
+    .join(" · ");
+  $("#product-unit").textContent = p.unit;
+  const presets = [];
+  if (p.serving) presets.push([p.serving, `1 Portion (${fmt(p.serving)} ${p.unit})`]);
+  if (p.serving !== 100) presets.push([100, `100 ${p.unit}`]);
+  if (p.package && p.package !== 100 && p.package !== p.serving) {
+    presets.push([p.package, `Ganze Packung (${fmt(p.package)} ${p.unit})`]);
+  }
+  $("#product-presets").innerHTML = presets
+    .map(([amount, label]) => `<button type="button" data-amount="${amount}">${esc(label)}</button>`)
+    .join("");
+  $("#product-amount").value = p.serving || 100;
+  const { time, type } = addFormChoice();
+  const day = time.slice(0, 10);
+  const when =
+    day === todayStr()
+      ? "heute"
+      : "am " + parseDay(day).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
+  $("#product-when").textContent = `Wird als ${MEAL_TYPES[type]} eingetragen, ${when} um ${time.slice(11, 16)} Uhr.`;
+  updateProductSum();
+}
+
+function productAmount() {
+  const amount = Number(String($("#product-amount").value).replace(",", ".").trim());
+  return amount > 0 && amount <= 5000 ? amount : null;
+}
+
+function updateProductSum() {
+  const p = state.product;
+  const amount = productAmount();
+  $("#barcode-submit").disabled = !(p && amount);
+  $$("#product-presets button").forEach((b) => b.classList.toggle("active", Number(b.dataset.amount) === amount));
+  if (!p || !amount) {
+    $("#product-sum").textContent = "";
+    return;
+  }
+  const f = amount / 100;
+  const parts = [`= ${fmt(p.kcal_100 * f)} kcal`];
+  if (p.protein_100 != null) parts.push(`Eiweiß ${fmt1(p.protein_100 * f)} g`);
+  if (p.carbs_100 != null) parts.push(`Kohlenhydrate ${fmt1(p.carbs_100 * f)} g`);
+  if (p.fat_100 != null) parts.push(`Fett ${fmt1(p.fat_100 * f)} g`);
+  $("#product-sum").textContent = parts.join(" · ");
+}
+
+function onPresetClick(event) {
+  const button = event.target.closest("[data-amount]");
+  if (!button) return;
+  $("#product-amount").value = button.dataset.amount;
+  updateProductSum();
+}
+
+function onBarcodeAgain() {
+  state.product = null;
+  $("#barcode-product").hidden = true;
+  $("#barcode-find").hidden = false;
+  $("#barcode-code").value = "";
+  $("#barcode-submit").disabled = true;
+  showBarcodeError("");
+}
+
+async function onBarcodeSubmit(event) {
+  event.preventDefault();
+  const p = state.product;
+  const amount = productAmount();
+  if (!p || !amount) return;
+  const { time, type } = addFormChoice();
+  const dialog = $("#dlg-barcode");
+  setBusy(dialog, $("#barcode-busy"), true);
+  try {
+    const meal = await api("/api/meals/product", {
+      method: "POST",
+      json: { code: p.code, amount, eaten_at: time, meal_type: type },
+    });
+    setBusy(dialog, $("#barcode-busy"), false);
+    dialog.close();
+    $("#dlg-add").close();
+    goToDay(meal.eaten_at.slice(0, 10));
+    toast(`${mealTitle(meal)}: ${fmt(meal.kcal)} kcal eingetragen`);
+  } catch (err) {
+    setBusy(dialog, $("#barcode-busy"), false);
     toast(err.message, true);
   }
 }
@@ -1503,6 +1690,20 @@ function bindEvents() {
   });
   $("#goal-suggest").addEventListener("click", onGoalSuggestClick);
   $("#form-add").addEventListener("submit", onAddSubmit);
+  $("#barcode-open").addEventListener("click", openBarcodeDialog);
+  $("#add-share-user").addEventListener("change", updateShare);
+  $("#barcode-photo").addEventListener("change", onBarcodePhoto);
+  $("#barcode-search").addEventListener("click", onBarcodeSearch);
+  $("#barcode-code").addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      onBarcodeSearch();
+    }
+  });
+  $("#product-amount").addEventListener("input", updateProductSum);
+  $("#product-presets").addEventListener("click", onPresetClick);
+  $("#barcode-again").addEventListener("click", onBarcodeAgain);
+  $("#form-barcode").addEventListener("submit", onBarcodeSubmit);
 
   $("#meal-detail").addEventListener("submit", onMealDetailSubmit);
   $("#meal-detail").addEventListener("click", onMealDetailClick);
@@ -1556,6 +1757,7 @@ async function init() {
   }
   renderMe();
   loadDay();
+  loadHousehold();
   if (state.me.unread_report) toast("📊 Dein Wochenbericht ist da – siehe „Woche“");
 }
 

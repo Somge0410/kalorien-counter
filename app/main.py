@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import ai, auth, backup, config, db, energy, health, images, reports
+from . import ai, auth, backup, config, db, energy, health, images, products, reports
 
 log = logging.getLogger("kalorien")
 
@@ -287,6 +287,17 @@ def require_owner(conn: sqlite3.Connection, user: sqlite3.Row) -> None:
         raise HTTPException(403, "Die Datensicherung verwaltet der zuerst angelegte Benutzer.")
 
 
+def person_name(row: sqlite3.Row) -> str:
+    return row["display_name"] or row["username"]
+
+
+@app.get("/api/household")
+def household(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Die anderen Benutzer (nur Namen) – für „Gemeinsam gegessen“."""
+    rows = conn.execute("SELECT * FROM users WHERE id != ? ORDER BY id", (user["id"],)).fetchall()
+    return [{"id": row["id"], "name": person_name(row)} for row in rows]
+
+
 @app.get("/api/me")
 def me(user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
     return me_out(conn, user)
@@ -399,10 +410,25 @@ def create_meal(
     description: str = Form(default=""),
     eaten_at: str = Form(default=""),
     meal_type: str = Form(default=""),
+    share_with: str = Form(default=""),
+    share_factor: str = Form(default="1"),
     user=Depends(current_user),
     conn: sqlite3.Connection = Depends(db.get_db),
 ):
     description = description.strip()[:1000]
+    partner, factor = None, 1.0
+    if share_with.strip():
+        partner = conn.execute(
+            "SELECT * FROM users WHERE id = ? AND id != ?", (share_with.strip(), user["id"])
+        ).fetchone()
+        if partner is None:
+            raise HTTPException(400, "Diesen Benutzer gibt es nicht.")
+        try:
+            factor = float(share_factor.replace(",", "."))
+        except ValueError:
+            factor = 0
+        if not SHARE_MIN <= factor <= SHARE_MAX:
+            raise HTTPException(400, "Die Portion muss zwischen 25 % und 300 % liegen.")
     image_file = None
     if photo is not None:
         data = photo.file.read(config.MAX_UPLOAD_BYTES + 1)
@@ -427,7 +453,92 @@ def create_meal(
     conn.commit()
     meal = get_meal(conn, cur.lastrowid, user["id"])
     run_analysis(conn, meal)
-    return meal_out(get_meal(conn, meal["id"], user["id"]))
+    shared = share_meal(conn, get_meal(conn, meal["id"], user["id"]), user, partner, factor) if partner else None
+    out = meal_out(get_meal(conn, meal["id"], user["id"]))
+    out["shared"] = shared
+    return out
+
+
+SHARE_MIN, SHARE_MAX = 0.25, 3.0
+
+
+def share_meal(
+    conn: sqlite3.Connection, source: sqlite3.Row, owner: sqlite3.Row, partner: sqlite3.Row, factor: float
+) -> dict:
+    """„Gemeinsam gegessen“: legt die Mahlzeit auch bei `partner` an – mit eigener Portion, ohne neue KI-Schätzung."""
+    owner_name, partner_name = person_name(owner), person_name(partner)
+    percent = f"{round(factor * 100)} %"
+    factor_text = f"{factor:g}".replace(".", ",")
+    same = abs(factor - 1) < 1e-9
+    note = f"Gemeinsam gegessen – von {owner_name} mit eingetragen" + (
+        "." if same else f", Portion: {percent} von der von {owner_name}."
+    )
+    description = source["description"]
+    if not same:
+        description = f"{description + ' – ' if description else ''}Portion: etwa {percent} von dem auf dem Foto"
+    image_file = images.copy(source["image_file"])
+
+    if source["status"] == "ok" and source["kcal"] is not None:
+
+        def scaled(value):
+            return None if value is None else round(value * factor, 1)
+
+        items = json.loads(source["items_json"]) if source["items_json"] else []
+        for item in items:
+            if isinstance(item.get("kcal"), (int, float)):
+                item["kcal"] = round(item["kcal"] * factor)
+            if not same and item.get("portion"):
+                item["portion"] = f"{item['portion']} × {factor_text}"
+        notes = (source["ai_notes"] + "\n\n" if source["ai_notes"] else "") + note
+        kcal = round(source["kcal"] * factor)
+        cur = conn.execute(
+            """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, is_food,
+                                  dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
+                                  confidence, items_json, ai_notes, ai_model)
+               VALUES (?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                partner["id"],
+                source["eaten_at"],
+                source["meal_type"],
+                description,
+                image_file,
+                source["is_food"],
+                source["dish_name"],
+                kcal,
+                round(source["kcal_ai"] * factor) if source["kcal_ai"] is not None else kcal,
+                round(source["kcal_min"] * factor) if source["kcal_min"] is not None else None,
+                round(source["kcal_max"] * factor) if source["kcal_max"] is not None else None,
+                scaled(source["protein_g"]),
+                scaled(source["carbs_g"]),
+                scaled(source["fat_g"]),
+                source["confidence"],
+                json.dumps(items, ensure_ascii=False),
+                notes,
+                source["ai_model"],
+            ),
+        )
+    else:
+        kcal = None
+        cur = conn.execute(
+            """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, error, ai_notes)
+               VALUES (?, ?, ?, ?, ?, 'error', ?, ?)""",
+            (
+                partner["id"],
+                source["eaten_at"],
+                source["meal_type"],
+                description,
+                image_file,
+                f"Die Schätzung bei {owner_name} hat nicht geklappt – bitte hier neu schätzen lassen.",
+                note,
+            ),
+        )
+    own_note = f"Auch bei {partner_name} eingetragen" + ("." if same else f" (Portion: {percent} von deiner).")
+    conn.execute(
+        "UPDATE meals SET ai_notes = coalesce(ai_notes || char(10) || char(10), '') || ? WHERE id = ?",
+        (own_note, source["id"]),
+    )
+    conn.commit()
+    return {"user_id": partner["id"], "name": partner_name, "meal_id": cur.lastrowid, "kcal": kcal}
 
 
 class MealUpdate(BaseModel):
@@ -489,6 +600,113 @@ def reanalyze_meal(
 class RepeatIn(BaseModel):
     eaten_at: str | None = None
     meal_type: str | None = None
+
+
+# ---------------------------------------------------------------- Verpackungen (Barcode)
+
+PRODUCT_NOT_FOUND = (
+    "Diese Nummer kennt Open Food Facts nicht (oder ohne Kalorienangabe). "
+    "Dann lieber ein Foto vom Essen machen oder die Packung beschreiben."
+)
+
+
+def product_or_error(conn: sqlite3.Connection, code: str) -> dict:
+    try:
+        return products.lookup(conn, code)
+    except products.NotFound:
+        raise HTTPException(404, PRODUCT_NOT_FOUND) from None
+    except products.ProductError as exc:
+        raise HTTPException(502, str(exc)) from None
+
+
+@app.post("/api/products/scan")
+def scan_product(
+    photo: UploadFile = File(...), user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    """Barcode aus einem Foto lesen und gleich nachschlagen. Das Foto wird nicht gespeichert."""
+    data = photo.file.read(config.MAX_UPLOAD_BYTES + 1)
+    if len(data) > config.MAX_UPLOAD_BYTES:
+        raise HTTPException(413, "Das Foto ist zu groß (max. 25 MB).")
+    try:
+        code = products.decode(data)
+    except products.ProductError as exc:
+        raise HTTPException(400, str(exc)) from None
+    if not code:
+        raise HTTPException(
+            422,
+            "Kein Barcode erkannt. Nah ran, scharf und gut beleuchtet fotografieren – "
+            "oder die Nummer unter dem Strichcode eintippen.",
+        )
+    try:
+        return {"code": code, "product": products.lookup(conn, code), "error": None}
+    except products.NotFound:
+        return {"code": code, "product": None, "error": PRODUCT_NOT_FOUND}
+    except products.ProductError as exc:
+        return {"code": code, "product": None, "error": str(exc)}
+
+
+@app.get("/api/products/{code}")
+def get_product(code: str, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    clean = products.clean_code(code)
+    if not clean:
+        raise HTTPException(400, "Bitte die 8 oder 13 Ziffern unter dem Strichcode eingeben.")
+    return product_or_error(conn, clean)
+
+
+class ProductMealIn(BaseModel):
+    code: str = Field(max_length=20)
+    amount: float = Field(gt=0, le=5000)
+    eaten_at: str | None = None
+    meal_type: str | None = None
+
+
+@app.post("/api/meals/product")
+def create_product_meal(
+    body: ProductMealIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    """Mahlzeit aus einer Packung: Nährwerte von Open Food Facts × Menge, ohne KI."""
+    code = products.clean_code(body.code)
+    if not code:
+        raise HTTPException(400, "Ungültige Barcode-Nummer.")
+    product = product_or_error(conn, code)
+    eaten_at = parse_time(body.eaten_at) if body.eaten_at else now_local()
+    if eaten_at is None:
+        raise HTTPException(400, "Ungültiger Zeitpunkt.")
+    meal_type = body.meal_type if body.meal_type in MEAL_TYPES else guess_meal_type(eaten_at)
+
+    values = products.portion(product, body.amount)
+    amount = round(body.amount, 1)
+    amount_text = f"{amount:g}".replace(".", ",") + f" {product['unit']}"
+    name = products.title(product)
+    unit = product["unit"]
+    note = (
+        f"Nährwerte von Open Food Facts (Barcode {code}): {product['kcal_100']:g} kcal pro 100 {unit}".replace(".", ",")
+        + f", gerechnet für {amount_text}."
+    )
+    cur = conn.execute(
+        """INSERT INTO meals (user_id, eaten_at, meal_type, description, status, is_food, dish_name,
+                              kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
+                              confidence, items_json, ai_notes)
+           VALUES (?, ?, ?, ?, 'ok', 1, ?, ?, ?, ?, ?, ?, ?, ?, 'hoch', ?, ?)""",
+        (
+            user["id"],
+            eaten_at,
+            meal_type,
+            f"{amount_text} {name}"[:1000],
+            name,
+            values["kcal"],
+            values["kcal"],
+            values["kcal"],
+            values["kcal"],
+            values["protein_g"],
+            values["carbs_g"],
+            values["fat_g"],
+            json.dumps([{"name": name, "portion": amount_text, "kcal": values["kcal"]}], ensure_ascii=False),
+            note,
+        ),
+    )
+    conn.commit()
+    return meal_out(get_meal(conn, cur.lastrowid, user["id"]))
 
 
 @app.post("/api/meals/{meal_id}/repeat")
