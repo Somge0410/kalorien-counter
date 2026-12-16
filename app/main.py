@@ -115,6 +115,7 @@ def user_out(row: sqlite3.Row) -> dict:
         "username": row["username"],
         "display_name": row["display_name"],
         "daily_goal": row["daily_goal"],
+        "protein_goal_g": row["protein_goal_g"],
     }
 
 
@@ -295,6 +296,7 @@ class SettingsIn(BaseModel):
     birth_year: int | None = Field(default=None, ge=1900, le=2030)
     height_cm: int | None = Field(default=None, ge=100, le=250)
     weight_kg: float | None = Field(default=None, ge=25, le=400)
+    protein_goal_g: int | None = Field(default=None, ge=20, le=400)
 
 
 @app.put("/api/me")
@@ -306,7 +308,7 @@ def update_me(body: SettingsIn, user=Depends(current_user), conn: sqlite3.Connec
         conn.execute("UPDATE users SET daily_goal = ? WHERE id = ?", (changes["daily_goal"], user["id"]))
     if "birth_year" in changes and changes["birth_year"] and changes["birth_year"] > date.today().year - 5:
         raise HTTPException(400, "Bitte ein gültiges Geburtsjahr angeben.")
-    for column in ("sex", "birth_year", "height_cm"):
+    for column in ("sex", "birth_year", "height_cm", "protein_goal_g"):
         if column in changes:
             conn.execute(f"UPDATE users SET {column} = ? WHERE id = ?", (changes[column], user["id"]))
     conn.commit()
@@ -589,6 +591,7 @@ def day_view(day: str, user=Depends(current_user), conn: sqlite3.Connection = De
     return {
         "date": d.isoformat(),
         "goal": user["daily_goal"],
+        "protein_goal": user["protein_goal_g"],
         "total_kcal": sum(m["kcal"] for m in counted),
         "protein_g": round(sum(m["protein_g"] or 0 for m in counted)),
         "carbs_g": round(sum(m["carbs_g"] or 0 for m in counted)),
@@ -681,6 +684,7 @@ def week_out(conn: sqlite3.Connection, user: sqlite3.Row, monday: date, mark_see
         "is_current": monday == reports.week_start(today),
         "is_future": monday > today,
         "goal": user["daily_goal"],
+        "protein_goal": user["protein_goal_g"],
         "stats": stats,
         "report": reports.out(row),
         "can_generate": stats["days_logged"] > 0,
@@ -728,6 +732,12 @@ def stats(end: str | None = None, days: int = 30, user=Depends(current_user), co
     keys = ("days_counted", "days_elapsed", "avg_balance", "est_change_kg", "measured_change_kg",
             "weight_from", "weight_to", "profile_missing")
     return {"goal": user["daily_goal"], "days": result, "energy": {k: summary[k] for k in keys}}
+
+
+@app.get("/api/goal-suggestion")
+def goal_suggestion(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Vorschläge für Kalorien- und Eiweißziel aus dem tatsächlichen Verbrauch."""
+    return energy.suggest_goals(conn, user)
 
 
 @app.get("/api/export.csv")

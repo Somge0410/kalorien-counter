@@ -8,6 +8,7 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 🔢 Schätzung mit Kalorien, Spanne, Eiweiß/Kohlenhydraten/Fett und den einzelnen Bestandteilen
 - ✏️ Werte korrigieren oder mit einem Hinweis neu schätzen lassen
 - 🔁 Häufige Gerichte mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten
+- 🎯 Kalorienziel aus dem echten Verbrauch ausrechnen lassen, Eiweißziel mit Fortschrittsbalken
 - 📅 Tagesansicht mit Kalorienziel, Verlauf der letzten 30 Tage, CSV-Export für Excel
 - 🗓️ Essen für jeden Tag eintragen – auch nachträglich oder im Voraus (geplante Mahlzeiten)
 - 🔥 Kalorienverbrauch und -bilanz pro Tag, Aktivität aus Apple Health per Kurzbefehl (oder von Hand)
@@ -207,6 +208,21 @@ Gut zu wissen:
   Den Kurzbefehl einfach später von Hand starten – jeder Lauf ersetzt die Werte von heute.
 - Für die Frau: eigener Schlüssel aus ihrem Login, eigener Kurzbefehl auf ihrem iPhone.
 - Auf Android gibt es keinen solchen Kurzbefehl – dort die Werte von Hand eintragen.
+
+## Ziele
+
+Unter Einstellungen → **„Ziele ausrechnen lassen“** schlägt die App Kalorienziele vor – zum Halten,
+für +0,25 kg oder −0,25 / −0,5 / −0,75 kg pro Woche. Grundlage sind Körperdaten und die aktive Energie
+der letzten 14 Tage aus Health (mit weniger als 3 Tagen Health-Daten wird ein leicht aktiver Alltag
+angenommen). Ein Tipp auf „Übernehmen“ setzt das Ziel. Weniger als 1.500 kcal (Männer) bzw. 1.200 kcal
+(Frauen) schlägt die App nicht vor.
+
+Dort steht auch, was das jetzige Ziel bedeutet („etwa −0,3 kg pro Woche“), und ein Vorschlag fürs
+**Eiweißziel**: 1,2 oder 1,6 g pro kg Körpergewicht (die DGE empfiehlt mindestens 0,8 g). Mit
+Eiweißziel zeigt die Tagesansicht einen Balken „Noch 40 g Eiweiß“, und der Wochenbericht berücksichtigt es.
+
+Die Vorschläge sind Schätzungen nach Formel. Nach 2–3 Wochen mit der Waage vergleichen und das Ziel bei
+Bedarf um 100–200 kcal anpassen.
 
 ## Wochenbericht
 

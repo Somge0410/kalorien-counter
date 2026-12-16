@@ -81,6 +81,8 @@ def diary_text(conn: sqlite3.Connection, user: sqlite3.Row, monday: date, stats:
         person.append(f"{_n(weight, 1)} kg")
     lines.append("Person: " + (", ".join(person) if person else "keine Körperdaten angegeben") + ".")
     lines.append(f"Selbst gesetztes Kalorienziel: {_n(user['daily_goal'])} kcal pro Tag.")
+    if user["protein_goal_g"]:
+        lines.append(f"Selbst gesetztes Eiweißziel: {_n(user['protein_goal_g'])} g pro Tag.")
     lines.append("")
     lines.append("TAGEBUCH")
 

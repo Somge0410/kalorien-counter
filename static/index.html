@@ -185,6 +185,14 @@
         <span>Tägliches Kalorienziel (kcal)</span>
         <input type="number" id="set-goal" min="500" max="10000" step="50" inputmode="numeric" required>
       </label>
+      <label class="field">
+        <span>Eiweißziel (g pro Tag) <em>(optional)</em></span>
+        <input type="number" id="set-protein" min="20" max="400" step="5" inputmode="numeric" placeholder="kein Ziel">
+      </label>
+      <details class="goal-help" id="goal-help">
+        <summary>🎯 Ziele ausrechnen lassen</summary>
+        <div id="goal-suggest"></div>
+      </details>
       <button type="submit" class="btn primary">Speichern</button>
     </form>
 

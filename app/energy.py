@@ -9,14 +9,22 @@ Für den laufenden Tag zählt der Grundumsatz nur bis zur aktuellen Uhrzeit, dam
 „bisher“ zu dem passt, was bis jetzt gegessen wurde.
 """
 
+import math
 import sqlite3
 from datetime import date, datetime, time, timedelta
+
+from . import health
 
 KCAL_PER_KG = 7700  # Faustregel: 1 kg Körpergewicht ≈ 7.700 kcal
 DIGESTION_SHARE = 0.10
 DEFAULT_ACTIVE_SHARE = 0.3  # ohne Aktivitätsdaten: Grundumsatz × 1,3 (leicht aktiv)
 INCOMPLETE_SHARE = 0.4  # weniger als 40 % des Verbrauchs gegessen -> vermutlich nicht alles eingetragen
 INCOMPLETE_KCAL = 600  # dasselbe, wenn der Verbrauch unbekannt ist
+
+GOAL_DAYS = 14  # Ziel-Vorschlag aus dem Verbrauch der letzten zwei Wochen
+GOAL_PACES = (0.25, 0.0, -0.25, -0.5, -0.75)  # kg pro Woche
+GOAL_FLOOR = {"m": 1500, "w": 1200}  # ohne ärztliche Begleitung nicht weniger essen
+PROTEIN_PER_KG = (1.2, 1.6)  # g Eiweiß pro kg Körpergewicht (DGE-Minimum: 0,8)
 
 
 def bmr(sex: str | None, age: int | None, height_cm: float | None, weight_kg: float | None) -> float | None:
@@ -25,6 +33,57 @@ def bmr(sex: str | None, age: int | None, height_cm: float | None, weight_kg: fl
         return None
     base = 10 * weight_kg + 6.25 * height_cm - 5 * age
     return base + {"m": 5, "w": -161}.get(sex or "", -78)
+
+
+def suggest_goals(conn: sqlite3.Connection, user: sqlite3.Row, today: date | None = None) -> dict:
+    """Kalorien- und Eiweißziel-Vorschläge aus Körperdaten und der Aktivität der letzten zwei Wochen.
+
+    Wer G kcal isst, verbraucht Grundumsatz + Aktivität + 10 % von G. Für eine Bilanz von
+    d kcal am Tag gilt also: 0,9 · G − (Grundumsatz + Aktivität) = d.
+    """
+    today = today or date.today()
+    weight = health.latest_weight(conn, user["id"])
+    age = today.year - user["birth_year"] if user["birth_year"] else None
+    base_bmr = bmr(user["sex"], age, user["height_cm"], weight)
+    result = {
+        "profile_missing": base_bmr is None,
+        "days": GOAL_DAYS,
+        "current_goal": user["daily_goal"],
+        "protein_goal": user["protein_goal_g"],
+        "weight_kg": weight,
+    }
+    if base_bmr is None:
+        return result
+
+    summary = summarize(conn, user, today - timedelta(days=GOAL_DAYS), GOAL_DAYS, today=today)
+    measured = [d["active_kcal"] for d in summary["days"] if d["active_measured"]]
+    if len(measured) >= 3:
+        active, source = round(sum(measured) / len(measured)), "health"
+    else:
+        active, source = round(base_bmr * DEFAULT_ACTIVE_SHARE), "geschätzt"
+    resting = round(base_bmr)
+    base = resting + active
+    keep = 1 - DIGESTION_SHARE
+    floor = GOAL_FLOOR.get(user["sex"] or "", 1350)
+
+    options = []
+    for pace in GOAL_PACES:
+        kcal = round((base + pace * KCAL_PER_KG / 7) / keep / 50) * 50
+        options.append({"pace": pace, "kcal": max(kcal, floor), "limited": kcal < floor})
+
+    result.update(
+        resting_kcal=resting,
+        active_kcal=active,
+        active_source=source,
+        active_days=len(measured),
+        maintenance_kcal=round(base / keep),
+        floor_kcal=floor,
+        options=options,
+        # Was das jetzige Ziel bedeutet: kg pro Woche, wenn man es genau einhält
+        current_pace=round((user["daily_goal"] * keep - base) * 7 / KCAL_PER_KG, 2),
+        protein=[{"per_kg": f, "g": int(math.floor(weight * f / 5 + 0.5) * 5)} for f in PROTEIN_PER_KG],
+    )
+    return result
 
 
 def _avg(values: list[float]) -> float | None:

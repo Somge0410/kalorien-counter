@@ -194,6 +194,14 @@ function renderSummary(data) {
   const remainingText = over
     ? `${fmt(total - goal)} kcal über dem Ziel`
     : `Noch ${fmt(goal - total)} kcal übrig`;
+  const proteinGoal = data.protein_goal;
+  const protein = Math.round(data.protein_g || 0);
+  const proteinBar = proteinGoal
+    ? `<div class="protein-goal">
+        <div class="pg-bar"><i style="width:${Math.min(100, (protein / proteinGoal) * 100)}%"></i></div>
+        <span>${protein >= proteinGoal ? "Eiweißziel erreicht ✓" : `Noch ${fmt(proteinGoal - protein)} g Eiweiß`}</span>
+      </div>`
+    : "";
 
   $("#summary").innerHTML = `
     <div class="ring-wrap ${over ? "over" : ""}">
@@ -211,10 +219,13 @@ function renderSummary(data) {
     <div class="summary-side">
       <div class="remaining ${over ? "over" : ""}">${remainingText}</div>
       <div class="macros">
-        <div class="macro"><i class="dot-protein"></i><span>Eiweiß</span><b>${fmt(data.protein_g)} g</b></div>
+        <div class="macro"><i class="dot-protein"></i><span>Eiweiß</span><b>${fmt(data.protein_g)}${
+           proteinGoal ? ` / ${fmt(proteinGoal)}` : ""
+         } g</b></div>
         <div class="macro"><i class="dot-carbs"></i><span>Kohlenhydrate</span><b>${fmt(data.carbs_g)} g</b></div>
         <div class="macro"><i class="dot-fat"></i><span>Fett</span><b>${fmt(data.fat_g)} g</b></div>
       </div>
+      ${proteinBar}
     </div>`;
 }
 
@@ -851,7 +862,10 @@ function renderWeek(data) {
       <div class="stat-row">
         ${stat(s.avg_intake == null ? "–" : fmt(s.avg_intake), "Ø kcal am Tag")}
         ${stat(`${s.days_logged}/${elapsed}`, "Tage erfasst")}
-        ${stat(s.avg_protein_g == null ? "–" : `${fmt(s.avg_protein_g)} g`, "Ø Eiweiß")}
+        ${stat(
+          s.avg_protein_g == null ? "–" : `${fmt(s.avg_protein_g)} g`,
+          data.protein_goal ? `Ø Eiweiß (Ziel ${fmt(data.protein_goal)})` : "Ø Eiweiß",
+        )}
       </div>
       <div class="stat-row">
         ${stat(s.avg_expenditure == null ? "–" : fmt(s.avg_expenditure), "Ø Verbrauch")}
@@ -953,6 +967,9 @@ function openSettings() {
   $("#settings-user").textContent = `Angemeldet als ${state.me.username}`;
   $("#set-name").value = state.me.display_name;
   $("#set-goal").value = state.me.daily_goal;
+  $("#set-protein").value = state.me.protein_goal_g ?? "";
+  $("#goal-help").open = false;
+  $("#goal-suggest").innerHTML = "";
   $("#body-sex").value = state.me.sex || "";
   $("#body-year").value = state.me.birth_year ?? "";
   $("#body-height").value = state.me.height_cm ?? "";
@@ -1004,13 +1021,127 @@ async function onSettingsSubmit(event) {
   try {
     state.me = await api("/api/me", {
       method: "PUT",
-      json: { display_name: $("#set-name").value.trim(), daily_goal: Number($("#set-goal").value) },
+      json: {
+        display_name: $("#set-name").value.trim(),
+        daily_goal: Number($("#set-goal").value),
+        protein_goal_g: $("#set-protein").value === "" ? null : Number($("#set-protein").value),
+      },
     });
     renderMe();
     toast("Gespeichert");
     $("#dlg-settings").close();
     refresh();
   } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* Ziele ausrechnen: Kalorienziel aus dem Verbrauch, Eiweißziel aus dem Gewicht */
+const decimal = (n) => n.toLocaleString("de-DE", { maximumFractionDigits: 2 });
+
+function paceLabel(pace) {
+  if (pace === 0) return "Gewicht halten";
+  return pace < 0 ? `Abnehmen: ${decimal(Math.abs(pace))} kg/Woche` : `Zunehmen: ${decimal(pace)} kg/Woche`;
+}
+
+async function loadGoalSuggestion() {
+  const el = $("#goal-suggest");
+  el.innerHTML = '<p class="hint">Wird berechnet …</p>';
+  try {
+    state.goalSuggestion = await api("/api/goal-suggestion");
+    renderGoalSuggestion();
+  } catch (err) {
+    el.innerHTML = `<p class="hint">${esc(err.message)}</p>`;
+  }
+}
+
+function renderGoalSuggestion() {
+  const s = state.goalSuggestion;
+  const el = $("#goal-suggest");
+  if (!s) return;
+  if (s.profile_missing) {
+    el.innerHTML = `<p class="hint">Trag weiter unten bei <b>Körperdaten</b> Geschlecht, Geburtsjahr, Größe und
+      Gewicht ein – dann rechnet die App aus, wie viel du essen kannst.</p>`;
+    return;
+  }
+  const goal = state.me.daily_goal;
+  const proteinGoal = state.me.protein_goal_g;
+  const activity =
+    s.active_source === "health"
+      ? `Aktivität Ø ${fmt(s.active_kcal)} kcal (Health, ${s.active_days} von ${s.days} Tagen)`
+      : `Aktivität geschätzt ${fmt(s.active_kcal)} kcal (zu wenig Health-Daten)`;
+  const pace = s.current_pace;
+  const current =
+    Math.abs(pace) < 0.05
+      ? `Mit deinem jetzigen Ziel von ${fmt(goal)} kcal hältst du etwa dein Gewicht.`
+      : `Mit deinem jetzigen Ziel von ${fmt(goal)} kcal: etwa ${signedKg(pace)} pro Woche.`;
+  const row = (label, value, unit, attr, isCurrent, note = "") => `
+    <li>
+      <span>${label}${note}</span>
+      <b>${fmt(value)} ${unit}</b>
+      ${
+        isCurrent
+          ? '<span class="current">aktuell</span>'
+          : `<button type="button" class="btn secondary small" ${attr}="${value}">Übernehmen</button>`
+      }
+    </li>`;
+  const limited = s.options.some((o) => o.limited);
+  el.innerHTML = `
+    <p class="hint">Dein Verbrauch: Grundumsatz ${fmt(s.resting_kcal)} + ${activity} + Verdauung –
+      zum Halten etwa <b>${fmt(s.maintenance_kcal)} kcal</b> am Tag. ${esc(current)}</p>
+    <ul class="goal-options">
+      ${s.options
+        .map((o) =>
+          row(
+            paceLabel(o.pace),
+            o.kcal,
+            "kcal",
+            "data-goal",
+            o.kcal === goal,
+            o.limited ? '<small class="muted"> · Untergrenze</small>' : "",
+          ),
+        )
+        .join("")}
+    </ul>
+    ${
+      limited
+        ? `<p class="hint">Weniger als ${fmt(s.floor_kcal)} kcal am Tag nur mit ärztlicher Begleitung – dafür
+            lieber etwas langsamer abnehmen oder mehr bewegen.</p>`
+        : ""
+    }
+    <p class="hint"><b>Eiweiß</b> (bei ${fmt1(s.weight_kg)} kg): Die DGE empfiehlt mindestens 0,8 g pro kg.
+      Beim Abnehmen und mit Sport helfen 1,2–1,6 g pro kg, Muskeln zu erhalten.</p>
+    <ul class="goal-options">
+      ${s.protein
+        .map((p) => row(`${decimal(p.per_kg)} g pro kg`, p.g, "g", "data-protein", p.g === proteinGoal))
+        .join("")}
+    </ul>
+    <p class="hint">Das sind Schätzungen nach Formel. Nach 2–3 Wochen mit der Waage vergleichen und
+      das Ziel bei Bedarf um 100–200 kcal anpassen.</p>`;
+}
+
+async function onGoalSuggestClick(event) {
+  const button = event.target.closest("button[data-goal], button[data-protein]");
+  if (!button) return;
+  const payload = button.dataset.goal
+    ? { daily_goal: Number(button.dataset.goal) }
+    : { protein_goal_g: Number(button.dataset.protein) };
+  button.disabled = true;
+  try {
+    state.me = await api("/api/me", { method: "PUT", json: payload });
+    $("#set-goal").value = state.me.daily_goal;
+    $("#set-protein").value = state.me.protein_goal_g ?? "";
+    // Neu laden: „Mit deinem jetzigen Ziel …“ hängt am gerade gesetzten Ziel
+    state.goalSuggestion = await api("/api/goal-suggestion");
+    renderGoalSuggestion();
+    toast(
+      button.dataset.goal
+        ? `Kalorienziel: ${fmt(state.me.daily_goal)} kcal`
+        : `Eiweißziel: ${fmt(state.me.protein_goal_g)} g`,
+    );
+    refresh();
+  } catch (err) {
+    button.disabled = false;
     toast(err.message, true);
   }
 }
@@ -1234,6 +1365,10 @@ function bindEvents() {
   $("#add-time").addEventListener("input", () => (state.addTouched = true));
   $$('input[name="meal_type"]').forEach((r) => r.addEventListener("change", () => (state.addTouched = true)));
   $("#backup-now").addEventListener("click", onBackupNow);
+  $("#goal-help").addEventListener("toggle", () => {
+    if ($("#goal-help").open) loadGoalSuggestion();
+  });
+  $("#goal-suggest").addEventListener("click", onGoalSuggestClick);
   $("#form-add").addEventListener("submit", onAddSubmit);
 
   $("#meal-detail").addEventListener("submit", onMealDetailSubmit);

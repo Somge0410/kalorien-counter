@@ -16,6 +16,7 @@ CREATE TABLE IF NOT EXISTS users (
     birth_year    INTEGER,
     height_cm     INTEGER,
     health_token_hash TEXT,                 -- Schlüssel für den Health-Kurzbefehl (nur als Hash)
+    protein_goal_g INTEGER,                 -- Eiweißziel pro Tag (optional)
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -85,6 +86,7 @@ CREATE TABLE IF NOT EXISTS reports (
 
 # Spalten, die nach der ersten Version dazugekommen sind – werden in bestehende Datenbanken eingefügt.
 ADDED_USER_COLUMNS = {
+    "protein_goal_g": "INTEGER",
     "sex": "TEXT",
     "birth_year": "INTEGER",
     "height_cm": "INTEGER",
