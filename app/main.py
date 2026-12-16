@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import ai, auth, backup, config, db, energy, health, images, products, push, reports
+from . import ai, auth, backup, config, db, energy, health, images, products, push, recipes, reports
 
 log = logging.getLogger("kalorien")
 
@@ -119,6 +119,15 @@ def user_out(row: sqlite3.Row) -> dict:
     }
 
 
+def optional_grams(value) -> float | None:
+    """Grammwert aus der KI-Antwort; None, wenn er fehlt oder unbrauchbar ist."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    return round(number, 1) if 0 <= number <= 2000 else None
+
+
 def meal_out(row: sqlite3.Row) -> dict:
     image_url = thumb_url = None
     if row["image_file"]:
@@ -143,12 +152,15 @@ def meal_out(row: sqlite3.Row) -> dict:
         "protein_g": row["protein_g"],
         "carbs_g": row["carbs_g"],
         "fat_g": row["fat_g"],
+        "fiber_g": row["fiber_g"],
+        "sugar_g": row["sugar_g"],
         "confidence": row["confidence"],
         "items": json.loads(row["items_json"]) if row["items_json"] else [],
         "notes": row["ai_notes"],
         "model": row["ai_model"],
         "model_label": ai.model_label(row["ai_model"]),
         "ai_cost_usd": row["ai_cost_usd"],
+        "recipe_id": row["recipe_id"],
     }
 
 
@@ -193,7 +205,7 @@ def run_analysis(conn: sqlite3.Connection, meal: sqlite3.Row) -> None:
     conn.execute(
         """UPDATE meals SET status = 'ok', error = NULL, is_food = ?, dish_name = ?,
                kcal = ?, kcal_ai = ?, kcal_min = ?, kcal_max = ?,
-               protein_g = ?, carbs_g = ?, fat_g = ?, confidence = ?,
+               protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, sugar_g = ?, confidence = ?,
                items_json = ?, ai_notes = ?, ai_model = ?, updated_at = datetime('now')
            WHERE id = ?""",
         (
@@ -206,6 +218,8 @@ def run_analysis(conn: sqlite3.Connection, meal: sqlite3.Row) -> None:
             round(float(result["protein_g"]), 1),
             round(float(result["carbs_g"]), 1),
             round(float(result["fat_g"]), 1),
+            optional_grams(result.get("fiber_g")),
+            optional_grams(result.get("sugar_g")),
             result["confidence"],
             json.dumps(result["items"], ensure_ascii=False),
             result["notes"].strip(),
@@ -610,8 +624,8 @@ def share_meal(
         cur = conn.execute(
             """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, is_food,
                                   dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
-                                  confidence, items_json, ai_notes, ai_model)
-               VALUES (?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                  fiber_g, sugar_g, confidence, items_json, ai_notes, ai_model)
+               VALUES (?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 partner["id"],
                 source["eaten_at"],
@@ -627,6 +641,8 @@ def share_meal(
                 scaled(source["protein_g"]),
                 scaled(source["carbs_g"]),
                 scaled(source["fat_g"]),
+                scaled(source["fiber_g"]),
+                scaled(source["sugar_g"]),
                 source["confidence"],
                 json.dumps(items, ensure_ascii=False),
                 notes,
@@ -802,8 +818,8 @@ def create_product_meal(
     cur = conn.execute(
         """INSERT INTO meals (user_id, eaten_at, meal_type, description, status, is_food, dish_name,
                               kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
-                              confidence, items_json, ai_notes)
-           VALUES (?, ?, ?, ?, 'ok', 1, ?, ?, ?, ?, ?, ?, ?, ?, 'hoch', ?, ?)""",
+                              fiber_g, sugar_g, confidence, items_json, ai_notes)
+           VALUES (?, ?, ?, ?, 'ok', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'hoch', ?, ?)""",
         (
             user["id"],
             eaten_at,
@@ -817,12 +833,231 @@ def create_product_meal(
             values["protein_g"],
             values["carbs_g"],
             values["fat_g"],
+            values["fiber_g"],
+            values["sugar_g"],
             json.dumps([{"name": name, "portion": amount_text, "kcal": values["kcal"]}], ensure_ascii=False),
             note,
         ),
     )
     conn.commit()
     return meal_out(get_meal(conn, cur.lastrowid, user["id"]))
+
+
+# ---------------------------------------------------------------- Meine Gerichte
+
+
+class IngredientIn(BaseModel):
+    name: str = Field(max_length=80)
+    amount: float = Field(ge=0, le=recipes.MAX_AMOUNT)
+    unit: Literal["g", "ml"] = "g"
+    kcal_100: float = Field(ge=0, le=recipes.MAX_KCAL_100)
+    protein_100: float | None = Field(default=None, ge=0, le=100)
+    carbs_100: float | None = Field(default=None, ge=0, le=100)
+    fat_100: float | None = Field(default=None, ge=0, le=100)
+    fiber_100: float | None = Field(default=None, ge=0, le=100)
+    sugar_100: float | None = Field(default=None, ge=0, le=100)
+    source: Literal["ki", "barcode", "eigene"] = "eigene"
+    code: str | None = Field(default=None, max_length=20)
+    note: str | None = Field(default=None, max_length=200)
+
+
+class RecipeIn(BaseModel):
+    name: str = Field(max_length=80)
+    ingredients: list[IngredientIn] = Field(max_length=30)
+
+
+def recipe_out(row: sqlite3.Row) -> dict:
+    ingredients = json.loads(row["ingredients_json"])
+    total = recipes.totals(ingredients)
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "ingredients": ingredients,
+        "kcal": total["kcal"],
+        "protein_g": total["protein_g"],
+        "carbs_g": total["carbs_g"],
+        "fat_g": total["fat_g"],
+        "fiber_g": total["fiber_g"],
+        "sugar_g": total["sugar_g"],
+        "times_used": row["times_used"],
+        "last_used_at": row["last_used_at"],
+    }
+
+
+def get_recipe(conn: sqlite3.Connection, recipe_id: int, user_id: int) -> sqlite3.Row:
+    row = conn.execute("SELECT * FROM recipes WHERE id = ? AND user_id = ?", (recipe_id, user_id)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Dieses Gericht gibt es nicht (mehr).")
+    return row
+
+
+def clean_recipe(body: RecipeIn) -> tuple[str, list[dict]]:
+    name = " ".join(body.name.split())
+    if not name:
+        raise HTTPException(400, "Bitte dem Gericht einen Namen geben.")
+    ingredients = [recipes.clean(ingredient.model_dump()) for ingredient in body.ingredients]
+    if not ingredients:
+        raise HTTPException(400, "Bitte mindestens eine Zutat hinzufügen.")
+    if any(not ingredient["name"] for ingredient in ingredients):
+        raise HTTPException(400, "Jede Zutat braucht einen Namen.")
+    if not any(ingredient["amount"] > 0 for ingredient in ingredients):
+        raise HTTPException(400, "Bitte bei mindestens einer Zutat eine Menge angeben.")
+    return name, ingredients
+
+
+def now_precise() -> str:
+    """Ortszeit mit Millisekunden – damit die Reihenfolge der Gerichte auch bei schnellen Klicks stimmt."""
+    return datetime.now().isoformat(timespec="milliseconds")
+
+
+@app.get("/api/recipes")
+def list_recipes(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Eigene Gerichte, zuletzt benutzte (bzw. neu angelegte) zuerst."""
+    rows = conn.execute(
+        "SELECT * FROM recipes WHERE user_id = ? ORDER BY coalesce(last_used_at, created_at) DESC, id DESC",
+        (user["id"],),
+    ).fetchall()
+    return [recipe_out(row) for row in rows]
+
+
+@app.post("/api/recipes")
+def create_recipe(body: RecipeIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    name, ingredients = clean_recipe(body)
+    if conn.execute("SELECT COUNT(*) FROM recipes WHERE user_id = ?", (user["id"],)).fetchone()[0] >= 200:
+        raise HTTPException(400, "Höchstens 200 Gerichte – bitte erst alte löschen.")
+    cur = conn.execute(
+        "INSERT INTO recipes (user_id, name, ingredients_json, created_at) VALUES (?, ?, ?, ?)",
+        (user["id"], name, json.dumps(ingredients, ensure_ascii=False), now_precise()),
+    )
+    conn.commit()
+    return recipe_out(get_recipe(conn, cur.lastrowid, user["id"]))
+
+
+@app.put("/api/recipes/{recipe_id}")
+def update_recipe(
+    recipe_id: int, body: RecipeIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    get_recipe(conn, recipe_id, user["id"])
+    name, ingredients = clean_recipe(body)
+    conn.execute(
+        "UPDATE recipes SET name = ?, ingredients_json = ?, updated_at = ? WHERE id = ?",
+        (name, json.dumps(ingredients, ensure_ascii=False), now_precise(), recipe_id),
+    )
+    conn.commit()
+    return recipe_out(get_recipe(conn, recipe_id, user["id"]))
+
+
+@app.delete("/api/recipes/{recipe_id}")
+def delete_recipe(recipe_id: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Löscht nur das Gericht; schon eingetragene Mahlzeiten bleiben."""
+    get_recipe(conn, recipe_id, user["id"])
+    conn.execute("DELETE FROM recipes WHERE id = ?", (recipe_id,))
+    conn.commit()
+    return {"ok": True}
+
+
+class LookupIn(BaseModel):
+    text: str = Field(max_length=2000)
+
+
+@app.post("/api/recipes/lookup")
+def lookup_ingredients(body: LookupIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Eingetippte Zutaten von der KI nachschlagen lassen: Menge in g/ml und Nährwerte pro 100 g/ml.
+    Speichert nichts – die Zutaten kommen erst mit dem Gericht in die Datenbank."""
+    lines = [line.strip() for line in body.text.splitlines() if line.strip()]
+    if not lines:
+        raise HTTPException(400, "Bitte die Zutaten eintippen, z. B. „60 g Haferflocken“.")
+    if len(lines) > 30:
+        raise HTTPException(400, "Höchstens 30 Zutaten auf einmal.")
+    try:
+        result = ai.ingredients("\n".join(lines), ai_settings(conn)["model"])
+    except ai.AIError as exc:
+        ai.record_usage(conn, user["id"], "recipe", None, exc.usage)
+        conn.commit()
+        raise HTTPException(502, str(exc)) from None
+    usage = result.get("usage")
+    ai.record_usage(conn, user["id"], "recipe", None, usage)
+    conn.commit()
+    found = [item for item in map(recipes.from_ai, result["items"]) if item]
+    if not found:
+        raise HTTPException(422, "Darin hat die KI keine Zutaten erkannt.")
+    return {
+        "ingredients": found,
+        "cost_usd": usage["cost_usd"] if usage else None,
+        "model_label": ai.model_label(result.get("model")),
+    }
+
+
+class EatRecipeIn(BaseModel):
+    amounts: list[float] = Field(max_length=30)
+    eaten_at: str | None = None
+    meal_type: str | None = None
+    remember: bool = False
+
+
+@app.post("/api/recipes/{recipe_id}/eat")
+def eat_recipe(
+    recipe_id: int, body: EatRecipeIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    """Trägt das Gericht mit den (angepassten) Mengen als Mahlzeit ein – ohne KI.
+    Mit `remember` werden die Mengen die neuen gewohnten Mengen."""
+    recipe = get_recipe(conn, recipe_id, user["id"])
+    ingredients = json.loads(recipe["ingredients_json"])
+    if len(body.amounts) != len(ingredients):
+        raise HTTPException(409, "Das Gericht wurde inzwischen geändert – bitte neu öffnen.")
+    amounts = [round(amount, 1) for amount in body.amounts]
+    if any(not 0 <= amount <= recipes.MAX_AMOUNT for amount in amounts):
+        raise HTTPException(400, f"Die Mengen müssen zwischen 0 und {recipes.MAX_AMOUNT} liegen.")
+    if not any(amount > 0 for amount in amounts):
+        raise HTTPException(400, "Bitte bei mindestens einer Zutat eine Menge angeben.")
+    eaten_at = parse_time(body.eaten_at) if body.eaten_at else now_local()
+    if eaten_at is None:
+        raise HTTPException(400, "Ungültiger Zeitpunkt.")
+    meal_type = body.meal_type if body.meal_type in MEAL_TYPES else guess_meal_type(eaten_at)
+
+    total = recipes.totals(ingredients, amounts)
+    changed = any(abs(amount - ingredient["amount"]) > 1e-9 for amount, ingredient in zip(amounts, ingredients))
+    note = "Aus „Meine Gerichte“: aus deinen Zutaten und Mengen berechnet, ohne KI-Kosten."
+    if changed:
+        note += " Neue gewohnte Mengen gemerkt." if body.remember else " Mengen diesmal angepasst."
+    description = ", ".join(f"{item['portion']} {item['name']}" for item in total["items"])
+    cur = conn.execute(
+        """INSERT INTO meals (user_id, eaten_at, meal_type, description, status, is_food, dish_name,
+                              kcal, kcal_ai, protein_g, carbs_g, fat_g, fiber_g, sugar_g, confidence,
+                              items_json, ai_notes, recipe_id)
+           VALUES (?, ?, ?, ?, 'ok', 1, ?, ?, ?, ?, ?, ?, ?, ?, 'hoch', ?, ?, ?)""",
+        (
+            user["id"],
+            eaten_at,
+            meal_type,
+            description[:1000],
+            recipe["name"],
+            total["kcal"],
+            total["kcal"],
+            total["protein_g"],
+            total["carbs_g"],
+            total["fat_g"],
+            total["fiber_g"],
+            total["sugar_g"],
+            json.dumps(total["items"], ensure_ascii=False),
+            note,
+            recipe_id,
+        ),
+    )
+    if body.remember and changed:
+        for ingredient, amount in zip(ingredients, amounts):
+            ingredient["amount"] = amount
+        conn.execute(
+            "UPDATE recipes SET ingredients_json = ?, updated_at = ? WHERE id = ?",
+            (json.dumps(ingredients, ensure_ascii=False), now_precise(), recipe_id),
+        )
+    conn.execute(
+        "UPDATE recipes SET times_used = times_used + 1, last_used_at = ? WHERE id = ?", (now_precise(), recipe_id)
+    )
+    conn.commit()
+    out = meal_out(get_meal(conn, cur.lastrowid, user["id"]))
+    out["recipe"] = recipe_out(get_recipe(conn, recipe_id, user["id"]))
+    return out
 
 
 @app.post("/api/meals/{meal_id}/repeat")
@@ -841,10 +1076,10 @@ def repeat_meal(
     cur = conn.execute(
         """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, is_food,
                               dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
-                              confidence, items_json, ai_notes, ai_model)
+                              fiber_g, sugar_g, confidence, items_json, ai_notes, ai_model, recipe_id)
            SELECT user_id, ?, ?, description, ?, 'ok', is_food,
                   dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
-                  confidence, items_json, ai_notes, ai_model
+                  fiber_g, sugar_g, confidence, items_json, ai_notes, ai_model, recipe_id
            FROM meals WHERE id = ?""",
         (eaten_at, meal_type, image_file, meal_id),
     )
@@ -860,7 +1095,7 @@ def frequent_meals(limit: int = 8, user=Depends(current_user), conn: sqlite3.Con
     groups = conn.execute(
         """SELECT lower(trim(dish_name)) AS dish, COUNT(*) AS times, MAX(eaten_at) AS last
            FROM meals
-           WHERE user_id = ? AND status = 'ok' AND kcal IS NOT NULL AND is_food IS NOT 0
+           WHERE user_id = ? AND status = 'ok' AND kcal IS NOT NULL AND is_food IS NOT 0 AND recipe_id IS NULL
              AND trim(coalesce(dish_name, '')) != '' AND eaten_at >= ? AND eaten_at <= ?
            GROUP BY dish ORDER BY times DESC, last DESC LIMIT ?""",
         (user["id"], since, now, max(1, min(limit, 20))),
@@ -869,7 +1104,7 @@ def frequent_meals(limit: int = 8, user=Depends(current_user), conn: sqlite3.Con
     for group in groups:
         latest = conn.execute(
             """SELECT * FROM meals WHERE user_id = ? AND status = 'ok' AND lower(trim(dish_name)) = ?
-               AND eaten_at <= ? ORDER BY eaten_at DESC, id DESC LIMIT 1""",
+               AND recipe_id IS NULL AND eaten_at <= ? ORDER BY eaten_at DESC, id DESC LIMIT 1""",
             (user["id"], group["dish"], now),
         ).fetchone()
         meal = meal_out(latest)
@@ -933,6 +1168,10 @@ def day_view(day: str, user=Depends(current_user), conn: sqlite3.Connection = De
         "protein_g": round(sum(m["protein_g"] or 0 for m in counted)),
         "carbs_g": round(sum(m["carbs_g"] or 0 for m in counted)),
         "fat_g": round(sum(m["fat_g"] or 0 for m in counted)),
+        "fiber_g": round(sum(m["fiber_g"] or 0 for m in counted)),
+        "sugar_g": round(sum(m["sugar_g"] or 0 for m in counted)),
+        # Mahlzeiten von vor der Ballaststoff-/Zucker-Schätzung (oder von Hand) zählen dort nicht mit
+        "fiber_missing": sum(1 for m in counted if m["fiber_g"] is None),
         "meals": meals,
         "energy": summary["days"][0],
         "profile_missing": summary["profile_missing"],
@@ -947,14 +1186,17 @@ class HealthIn(BaseModel):
     steps: int | None = Field(default=None, ge=0, le=200000)
     weight_kg: float | None = Field(default=None, ge=20, le=400)
     resting_kcal: int | None = Field(default=None, ge=0, le=6000)
+    body_fat_pct: float | None = Field(default=None, ge=3, le=70)
+    lean_mass_kg: float | None = Field(default=None, ge=10, le=200)
 
 
 @app.put("/api/health/{day}")
 def put_health(day: str, body: HealthIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
     d = parse_day(day)
     values = body.model_dump(exclude_unset=True)
-    if "weight_kg" in values and values["weight_kg"] is not None:
-        values["weight_kg"] = round(values["weight_kg"], 1)
+    for key in ("weight_kg", "body_fat_pct", "lean_mass_kg"):
+        if values.get(key) is not None:
+            values[key] = round(values[key], 1)
     health.save(conn, user["id"], d, values, source="app")
     return day_view(day, user, conn)
 
@@ -996,6 +1238,10 @@ async def import_health(request: Request, conn: sqlite3.Connection = Depends(db.
         parts.append(f"{values['steps']:,} Schritte".replace(",", "."))
     if "weight_kg" in values:
         parts.append(f"{values['weight_kg']:.1f} kg".replace(".", ","))
+    if "body_fat_pct" in values:
+        parts.append(f"{values['body_fat_pct']:.1f} % Körperfett".replace(".", ","))
+    if "lean_mass_kg" in values:
+        parts.append(f"{values['lean_mass_kg']:.1f} kg Magermasse".replace(".", ","))
     if "resting_kcal" in values:
         parts.append(f"{values['resting_kcal']} kcal Ruheenergie")
     message = f"Gespeichert für {day:%d.%m.}: " + ", ".join(parts)
@@ -1078,7 +1324,7 @@ def ai_costs(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.g
 
     def month(key: str) -> dict:
         total = mine = 0.0
-        counts = {"meal": 0, "report": 0}
+        counts = {"meal": 0, "report": 0, "recipe": 0}
         for row in conn.execute(
             """SELECT user_id, kind, COUNT(*) AS n, SUM(cost_usd) AS cost FROM ai_usage
                WHERE created_at LIKE ? GROUP BY user_id, kind""",
@@ -1094,11 +1340,18 @@ def ai_costs(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.g
             "mine_usd": round(mine, 4),
             "meals": counts["meal"],
             "reports": counts["report"],
+            "lookups": counts["recipe"],
         }
 
     last_month = (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
     since = conn.execute("SELECT MIN(created_at) FROM ai_usage").fetchone()[0]
     return {"this_month": month(now.strftime("%Y-%m")), "last_month": month(last_month), "since": since}
+
+
+@app.get("/api/body")
+def body_composition(days: int = 90, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Körperfett und Magermasse von der Waage mit gleitendem Durchschnitt."""
+    return health.body_trend(conn, user["id"], max(14, min(days, 365)))
 
 
 @app.get("/api/weight")
@@ -1121,7 +1374,7 @@ def export_csv(user=Depends(current_user), conn: sqlite3.Connection = Depends(db
     writer = csv.writer(buf, delimiter=";")
     writer.writerow(
         ["Datum", "Uhrzeit", "Mahlzeit", "Gericht", "kcal", "kcal (KI)", "kcal min", "kcal max",
-         "Eiweiß g", "Kohlenhydrate g", "Fett g", "Sicherheit", "Beschreibung", "Bestandteile", "KI-Hinweis"]
+         "Eiweiß g", "Kohlenhydrate g", "Fett g", "Ballaststoffe g", "Zucker g", "Sicherheit", "Beschreibung", "Bestandteile", "KI-Hinweis"]
     )
 
     def num(value):
@@ -1142,6 +1395,8 @@ def export_csv(user=Depends(current_user), conn: sqlite3.Connection = Depends(db
                 num(r["protein_g"]),
                 num(r["carbs_g"]),
                 num(r["fat_g"]),
+                num(r["fiber_g"]),
+                num(r["sugar_g"]),
                 r["confidence"] or "",
                 r["description"] or "",
                 ", ".join(f"{i['name']} ({i['portion']}, {i['kcal']} kcal)" for i in items),

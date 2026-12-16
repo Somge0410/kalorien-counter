@@ -80,6 +80,22 @@
         <div id="weight-chart" class="chart weight-chart"></div>
         <p class="hint" id="weight-hint"></p>
       </div>
+      <div class="card" id="body-card" hidden>
+        <h2 class="card-title">Körperfett &amp; Magermasse · letzte 90 Tage</h2>
+        <div id="fat-block">
+          <h3 class="chart-sub">Körperfett in %</h3>
+          <div id="fat-chart" class="chart weight-chart"></div>
+        </div>
+        <div id="lean-block">
+          <h3 class="chart-sub">Magermasse in kg <span class="muted">(alles außer Fett: Muskeln, Wasser, Knochen …)</span></h3>
+          <div id="lean-chart" class="chart weight-chart"></div>
+        </div>
+        <div class="chart-legend">
+          <span><i class="lg-dot"></i>Messung</span>
+          <span><i class="lg-avg"></i>Ø 7 Tage</span>
+        </div>
+        <p class="hint" id="body-hint"></p>
+      </div>
       <ul class="history-list" id="history-list"></ul>
     </section>
   </main>
@@ -92,6 +108,11 @@
   <dialog id="dlg-add" class="sheet">
     <form id="form-add" novalidate>
       <h2 tabindex="-1" autofocus>Mahlzeit erfassen</h2>
+
+      <div class="quick" id="add-recipes" hidden>
+        <span class="quick-title">Meine Gerichte – Mengen anpassen und eintragen</span>
+        <div class="quick-list" id="add-recipe-list"></div>
+      </div>
 
       <div class="quick" id="add-quick" hidden>
         <span class="quick-title">Nochmal essen – ein Tipp genügt</span>
@@ -110,6 +131,11 @@
       <button type="button" class="barcode-open" id="barcode-open">
         <span class="barcode-icon" aria-hidden="true">▥</span>
         <span>Aus der Packung? <b>Barcode scannen</b><small>Genaue Werte von Open Food Facts, ohne KI-Kosten</small></span>
+      </button>
+
+      <button type="button" class="barcode-open" id="recipe-new-open" hidden>
+        <span class="barcode-icon" aria-hidden="true">🍲</span>
+        <span>Oft dasselbe aus ein paar Zutaten? <b>Als eigenes Gericht speichern</b><small>Danach mit einem Tipp eintragen und die Mengen schnell anpassen</small></span>
       </button>
 
       <label class="field">
@@ -215,6 +241,72 @@
     </form>
   </dialog>
 
+  <!-- Eigenes Gericht eintragen: Mengen anpassen -->
+  <dialog id="dlg-recipe" class="sheet">
+    <form id="form-recipe" novalidate>
+      <h2 tabindex="-1" autofocus id="recipe-title"></h2>
+      <p class="hint" id="recipe-usual"></p>
+      <ul class="amount-list" id="recipe-amounts"></ul>
+      <p class="product-sum" id="recipe-sum"></p>
+      <label class="check invisible" id="recipe-remember-row">
+        <input type="checkbox" id="recipe-remember"> Diese Mengen fürs nächste Mal merken
+      </label>
+      <p class="hint" id="recipe-when"></p>
+      <div class="recipe-links">
+        <button type="button" class="link-btn" id="recipe-edit">Gericht bearbeiten</button>
+        <button type="button" class="link-btn" id="recipe-reset" hidden>Gewohnte Mengen</button>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn secondary" data-close>Abbrechen</button>
+        <button type="submit" class="btn primary" id="recipe-submit">Eintragen</button>
+      </div>
+      <div class="busy" id="recipe-busy" hidden>
+        <div class="spinner"></div>
+        <p>Wird eingetragen …</p>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Eigenes Gericht anlegen oder bearbeiten -->
+  <dialog id="dlg-recipe-edit" class="sheet">
+    <form id="form-recipe-edit" novalidate>
+      <h2 tabindex="-1" autofocus id="redit-title">Neues Gericht</h2>
+      <label class="field">
+        <span>Name</span>
+        <input type="text" id="redit-name" maxlength="80" autocomplete="off" placeholder="z. B. „Overnight Oats“">
+      </label>
+      <div class="field">
+        <span>Zutaten <em>– mit der Menge, die du meistens nimmst</em></span>
+        <ul class="ing-list" id="redit-list"></ul>
+        <p class="hint" id="redit-empty">Noch keine Zutaten. Unten eintippen, scannen oder selbst eintragen.</p>
+      </div>
+      <p class="product-sum" id="redit-sum"></p>
+      <div class="ing-add">
+        <label class="field">
+          <span>Zutaten eintippen <em>– eine pro Zeile</em></span>
+          <textarea id="redit-lines" rows="3" maxlength="2000"
+            placeholder="60 g Haferflocken&#10;200 g Skyr&#10;1 Banane"></textarea>
+        </label>
+        <button type="button" class="btn secondary" id="redit-lookup">✨ Nährwerte von der KI holen</button>
+        <p class="hint">Einmalig ca. 1 Cent. Danach rechnet die App selbst – ohne KI.</p>
+        <div class="ing-add-more">
+          <button type="button" class="btn secondary small" id="redit-barcode">▥ Packung scannen</button>
+          <button type="button" class="btn secondary small" id="redit-manual">✎ Selbst eintragen</button>
+        </div>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn secondary" data-close>Abbrechen</button>
+        <button type="submit" class="btn primary" id="redit-save">Speichern</button>
+      </div>
+      <button type="button" class="btn danger-outline redit-delete" id="redit-delete" hidden>Gericht löschen</button>
+      <div class="busy" id="redit-busy" hidden>
+        <div class="spinner"></div>
+        <p>Die KI sucht die Nährwerte …</p>
+        <p class="muted small">Das dauert meist 5–15 Sekunden.</p>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Details einer Mahlzeit -->
   <dialog id="dlg-meal" class="sheet">
     <div id="meal-detail"></div>
@@ -241,6 +333,16 @@
         <span>Gewicht (kg) <em>(optional)</em></span>
         <input type="number" id="health-weight" min="20" max="400" step="0.1" inputmode="decimal" placeholder="z. B. 72,5">
       </label>
+      <div class="edit-grid">
+        <label class="field">
+          <span>Körperfett (%) <em>(optional)</em></span>
+          <input type="number" id="health-fat" min="3" max="70" step="0.1" inputmode="decimal" placeholder="z. B. 22,5">
+        </label>
+        <label class="field">
+          <span>Magermasse (kg)</span>
+          <input type="number" id="health-lean" min="10" max="200" step="0.1" inputmode="decimal" placeholder="z. B. 56,2">
+        </label>
+      </div>
       <p class="hint" id="health-source"></p>
       <p class="hint">Leere Felder werden gelöscht. Ohne Aktivitätswert rechnet die App mit einem leicht aktiven Tag.</p>
       <div class="actions">

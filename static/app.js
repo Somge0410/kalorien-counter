@@ -164,6 +164,13 @@ const state = {
   dayData: null,
   week: null,
   weekRequest: 0,
+  barcodeFor: "meal", // „meal“ = direkt eintragen, „ingredient“ = als Zutat für ein Gericht
+  recipes: [],
+  recipeRequest: 0,
+  recipe: null, // Gericht im Eintragen-Dialog
+  recipeAmounts: [],
+  recipeWhen: null,
+  redit: null, // Gericht im Bearbeiten-Dialog
 };
 
 /* ================================================================ Tagesansicht */
@@ -201,6 +208,10 @@ function renderSummary(data) {
     : `Noch ${fmt(goal - total)} kcal übrig`;
   const proteinGoal = data.protein_goal;
   const protein = Math.round(data.protein_g || 0);
+  // Ballaststoffe und Zucker gibt es erst seit dem Update: ältere Mahlzeiten haben keine Werte
+  const counted = data.meals.filter((m) => m.kcal != null).length;
+  const withFiber = counted - (data.fiber_missing || 0);
+  const fiberRows = withFiber > 0 ? { prefix: data.fiber_missing ? "≥ " : "" } : null;
   const proteinBar = proteinGoal
     ? `<div class="protein-goal">
         <div class="pg-bar"><i style="width:${Math.min(100, (protein / proteinGoal) * 100)}%"></i></div>
@@ -228,7 +239,9 @@ function renderSummary(data) {
            proteinGoal ? ` / ${fmt(proteinGoal)}` : ""
          } g</b></div>
         <div class="macro"><i class="dot-carbs"></i><span>Kohlenhydrate</span><b>${fmt(data.carbs_g)} g</b></div>
+        ${fiberRows ? `<div class="macro sub"><i></i><span>davon Zucker</span><b>${fiberRows.prefix}${fmt(data.sugar_g)} g</b></div>` : ""}
         <div class="macro"><i class="dot-fat"></i><span>Fett</span><b>${fmt(data.fat_g)} g</b></div>
+        ${fiberRows ? `<div class="macro"><i class="dot-fiber"></i><span>Ballaststoffe</span><b>${fiberRows.prefix}${fmt(data.fiber_g)} g</b></div>` : ""}
       </div>
       ${proteinBar}
     </div>`;
@@ -242,12 +255,13 @@ function renderActivity(data) {
     return;
   }
   el.hidden = false;
-  const hasHealth = e.active_measured || e.steps || e.weight_kg;
+  const hasHealth = e.active_measured || e.steps || e.weight_kg || e.body_fat_pct || e.lean_mass_kg;
   const editButton = `<button type="button" class="btn secondary small" data-action="edit-health">
     ${hasHealth ? "Bearbeiten" : "Aktivität eintragen"}</button>`;
   const facts = [
     e.steps ? `👣 ${fmt(e.steps)} Schritte` : "",
     e.weight_kg ? `⚖️ ${fmt1(e.weight_kg)} kg` : "",
+    e.body_fat_pct ? `${fmt1(e.body_fat_pct)} % Fett` : "",
   ].filter(Boolean);
   const factLine = facts.length ? facts.join(" · ") : '<span class="muted">Keine Health-Daten</span>';
 
@@ -296,6 +310,8 @@ function openHealthDialog() {
   $("#health-active").value = e.active_measured ? e.active_kcal : "";
   $("#health-steps").value = e.steps ?? "";
   $("#health-weight").value = e.weight_kg ?? "";
+  $("#health-fat").value = e.body_fat_pct ?? "";
+  $("#health-lean").value = e.lean_mass_kg ?? "";
   $("#health-source").textContent =
     e.health_source === "kurzbefehl"
       ? "Diese Werte kamen vom Health-Kurzbefehl. Schickt er später neue, werden sie überschrieben."
@@ -317,6 +333,8 @@ async function onHealthSubmit(event) {
         active_kcal: read("#health-active", true),
         steps: read("#health-steps", true),
         weight_kg: read("#health-weight", false),
+        body_fat_pct: read("#health-fat", false),
+        lean_mass_kg: read("#health-lean", false),
       },
     });
     $("#dlg-health").close();
@@ -382,6 +400,7 @@ function openAddDialog() {
   setBusy($("#dlg-add"), $("#add-busy"), false);
   $("#dlg-add").showModal();
   loadQuick();
+  loadRecipes();
 }
 
 /* „Gemeinsam gegessen“: die anderen Benutzer für die Auswahl */
@@ -523,7 +542,9 @@ async function onAddSubmit(event) {
 
 /* ================================================================ Verpackung (Barcode) */
 
-function openBarcodeDialog() {
+function openBarcodeDialog(mode) {
+  state.barcodeFor = mode === "ingredient" ? "ingredient" : "meal";
+  $("#barcode-submit").textContent = state.barcodeFor === "ingredient" ? "Als Zutat übernehmen" : "Eintragen";
   state.product = null;
   $("#form-barcode").reset();
   $("#barcode-find").hidden = false;
@@ -581,6 +602,15 @@ function addFormChoice() {
   return { time, type };
 }
 
+function whenText({ time, type }) {
+  const day = time.slice(0, 10);
+  const when =
+    day === todayStr()
+      ? "heute"
+      : "am " + parseDay(day).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
+  return `Wird als ${MEAL_TYPES[type]} eingetragen, ${when} um ${time.slice(11, 16)} Uhr.`;
+}
+
 function showProduct(p) {
   state.product = p;
   $("#barcode-find").hidden = true;
@@ -600,13 +630,8 @@ function showProduct(p) {
     .map(([amount, label]) => `<button type="button" data-amount="${amount}">${esc(label)}</button>`)
     .join("");
   $("#product-amount").value = p.serving || 100;
-  const { time, type } = addFormChoice();
-  const day = time.slice(0, 10);
-  const when =
-    day === todayStr()
-      ? "heute"
-      : "am " + parseDay(day).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
-  $("#product-when").textContent = `Wird als ${MEAL_TYPES[type]} eingetragen, ${when} um ${time.slice(11, 16)} Uhr.`;
+  $("#product-when").textContent =
+    state.barcodeFor === "ingredient" ? "Wird mit dieser Menge als Zutat übernommen." : whenText(addFormChoice());
   updateProductSum();
 }
 
@@ -653,6 +678,11 @@ async function onBarcodeSubmit(event) {
   const p = state.product;
   const amount = productAmount();
   if (!p || !amount) return;
+  if (state.barcodeFor === "ingredient") {
+    addBarcodeIngredient(p, amount);
+    $("#dlg-barcode").close();
+    return;
+  }
   const { time, type } = addFormChoice();
   const dialog = $("#dlg-barcode");
   setBusy(dialog, $("#barcode-busy"), true);
@@ -668,6 +698,479 @@ async function onBarcodeSubmit(event) {
     toast(`${mealTitle(meal)}: ${fmt(meal.kcal)} kcal eingetragen`);
   } catch (err) {
     setBusy(dialog, $("#barcode-busy"), false);
+    toast(err.message, true);
+  }
+}
+
+/* ================================================================ Meine Gerichte */
+
+const SOURCE_LABELS = { ki: "KI-Wert", barcode: "von der Packung", eigene: "eigene Angabe" };
+const MACRO_KEYS = ["protein", "carbs", "fat", "fiber", "sugar"];
+
+/* „62,5“ → 62.5; leer → null; Unsinn → NaN */
+function parseNum(value) {
+  const text = String(value ?? "").replace(",", ".").trim();
+  if (text === "") return null;
+  const n = Number(text);
+  return Number.isFinite(n) ? n : NaN;
+}
+const numText = (n) => (n == null || !Number.isFinite(n) ? "" : String(Math.round(n * 10) / 10).replace(".", ","));
+const ingredientKcal = (ing, amount = ing.amount) => ((ing.kcal_100 || 0) * (amount || 0)) / 100;
+
+/* Summe wie auf dem Server: Kalorien pro Zutat gerundet, Nährwerte nur von Zutaten, die welche haben */
+function recipeSums(ingredients, amounts) {
+  const sums = { kcal: 0, protein: null, carbs: null, fat: null, fiber: null, sugar: null };
+  ingredients.forEach((ing, i) => {
+    const amount = amounts ? amounts[i] : ing.amount;
+    if (!(amount > 0)) return;
+    sums.kcal += Math.round(ingredientKcal(ing, amount));
+    for (const m of MACRO_KEYS) {
+      const value = ing[`${m}_100`];
+      if (value != null && Number.isFinite(value)) sums[m] = (sums[m] || 0) + (value * amount) / 100;
+    }
+  });
+  return sums;
+}
+
+function sumText(sums) {
+  const parts = [`= ${fmt(sums.kcal)} kcal`];
+  if (sums.protein != null) parts.push(`Eiweiß ${fmt1(sums.protein)} g`);
+  if (sums.carbs != null) parts.push(`Kohlenhydrate ${fmt1(sums.carbs)} g`);
+  if (sums.fat != null) parts.push(`Fett ${fmt1(sums.fat)} g`);
+  return parts.join(" · ");
+}
+
+async function loadRecipes() {
+  const requestId = ++state.recipeRequest;
+  let list;
+  try {
+    list = await api("/api/recipes");
+  } catch {
+    list = state.recipes || [];
+  }
+  if (requestId !== state.recipeRequest) return;
+  state.recipes = list;
+  $("#add-recipes").hidden = list.length === 0;
+  $("#recipe-new-open").hidden = list.length > 0;
+  $("#add-recipe-list").innerHTML =
+    list
+      .map(
+        (r) => `
+      <button type="button" class="quick-item" data-recipe="${r.id}">
+        <span class="quick-thumb"><span aria-hidden="true">🍲</span></span>
+        <span class="quick-name">${esc(r.name)}</span>
+        <span class="quick-kcal">${fmt(r.kcal)} kcal</span>
+      </button>`,
+      )
+      .join("") +
+    `
+      <button type="button" class="quick-item quick-new" data-recipe="new">
+        <span class="quick-thumb"><span aria-hidden="true">＋</span></span>
+        <span class="quick-name">Neues Gericht</span>
+        <span class="quick-kcal">aus Zutaten</span>
+      </button>`;
+}
+
+function onRecipeChipClick(event) {
+  const button = event.target.closest("[data-recipe]");
+  if (!button) return;
+  if (button.dataset.recipe === "new") {
+    openRecipeEditor(null, { then: "entry" });
+    return;
+  }
+  const recipe = state.recipes.find((r) => String(r.id) === button.dataset.recipe);
+  if (recipe) openRecipeEntry(recipe);
+}
+
+/* ---- Eintragen: Mengen anpassen */
+
+function openRecipeEntry(recipe) {
+  state.recipe = recipe;
+  state.recipeAmounts = recipe.ingredients.map((ing) => ing.amount);
+  // Zeitpunkt und Mahlzeit wie im „Mahlzeit erfassen“-Dialog, sonst jetzt
+  if ($("#dlg-add").open) {
+    state.recipeWhen = addFormChoice();
+  } else {
+    const time = nowLocal();
+    state.recipeWhen = { time, type: guessMealType(time) };
+  }
+  $("#recipe-title").textContent = recipe.name;
+  $("#recipe-usual").textContent =
+    `Gewohnt: ${fmt(recipe.kcal)} kcal. Mit − und + anpassen oder eintippen, 0 = diesmal weggelassen.`;
+  $("#recipe-remember").checked = false;
+  $("#recipe-when").textContent = whenText(state.recipeWhen);
+  renderRecipeAmounts();
+  const dialog = $("#dlg-recipe");
+  setBusy(dialog, $("#recipe-busy"), false);
+  if (!dialog.open) dialog.showModal();
+  dialog.scrollTop = 0;
+}
+
+/* Schrittweite der +/−-Knöpfe nach der gewohnten Menge */
+const stepFor = (ing) => (ing.amount >= 100 ? 10 : ing.amount >= 10 ? 5 : 1);
+
+function renderRecipeAmounts() {
+  const recipe = state.recipe;
+  $("#recipe-amounts").innerHTML = recipe.ingredients
+    .map(
+      (ing, i) => `
+      <li class="amount-row" data-i="${i}">
+        <div class="ar-name">${esc(ing.name)}<small>${fmt(ing.kcal_100)} kcal/100 ${ing.unit}</small></div>
+        <div class="stepper">
+          <button type="button" data-step="-1" aria-label="${esc(ing.name)}: weniger">−</button>
+          <input type="text" inputmode="decimal" autocomplete="off" value="${numText(state.recipeAmounts[i])}"
+            aria-label="Menge ${esc(ing.name)} in ${ing.unit}">
+          <span class="unit">${ing.unit}</span>
+          <button type="button" data-step="1" aria-label="${esc(ing.name)}: mehr">+</button>
+        </div>
+        <div class="ar-kcal"></div>
+      </li>`,
+    )
+    .join("");
+  updateRecipeSum();
+}
+
+function updateRecipeSum() {
+  const recipe = state.recipe;
+  const amounts = state.recipeAmounts;
+  let changed = false;
+  let valid = true;
+  $$("#recipe-amounts .amount-row").forEach((row) => {
+    const i = Number(row.dataset.i);
+    const ing = recipe.ingredients[i];
+    const amount = amounts[i];
+    const ok = Number.isFinite(amount) && amount >= 0 && amount <= 5000;
+    const isChanged = ok && Math.abs(amount - ing.amount) > 1e-9;
+    valid = valid && ok;
+    changed = changed || isChanged;
+    row.classList.toggle("invalid", !ok);
+    row.classList.toggle("changed", isChanged);
+    row.classList.toggle("off", ok && amount === 0);
+    $(".ar-kcal", row).textContent = !ok ? "?" : amount === 0 ? "weggelassen" : `${fmt(ingredientKcal(ing, amount))} kcal`;
+  });
+  const sums = recipeSums(
+    recipe.ingredients,
+    amounts.map((a) => (Number.isFinite(a) ? a : 0)),
+  );
+  $("#recipe-sum").textContent = sumText(sums);
+  // nur unsichtbar, nicht weg: sonst rutscht der Dialog beim ersten Tippen nach oben
+  $("#recipe-remember-row").classList.toggle("invisible", !changed);
+  $("#recipe-remember").disabled = !changed;
+  $("#recipe-reset").hidden = !changed;
+  $("#recipe-submit").disabled = !valid || !amounts.some((a) => a > 0);
+}
+
+function onRecipeAmountInput(event) {
+  const row = event.target.closest(".amount-row");
+  if (!row || event.target.tagName !== "INPUT") return;
+  const value = parseNum(event.target.value);
+  state.recipeAmounts[Number(row.dataset.i)] = value == null ? 0 : value;
+  updateRecipeSum();
+}
+
+function onRecipeStep(event) {
+  const button = event.target.closest("[data-step]");
+  if (!button) return;
+  const row = button.closest(".amount-row");
+  const i = Number(row.dataset.i);
+  const ing = state.recipe.ingredients[i];
+  const step = stepFor(ing);
+  const current = Number.isFinite(state.recipeAmounts[i]) ? state.recipeAmounts[i] : ing.amount;
+  // aufs Raster: 62 + 5 → 65, 62 − 5 → 60
+  const next =
+    Number(button.dataset.step) > 0
+      ? Math.floor(current / step + 1e-9) * step + step
+      : Math.ceil(current / step - 1e-9) * step - step;
+  state.recipeAmounts[i] = Math.min(5000, Math.max(0, Math.round(next * 10) / 10));
+  $("input", row).value = numText(state.recipeAmounts[i]);
+  updateRecipeSum();
+}
+
+function onRecipeReset() {
+  state.recipeAmounts = state.recipe.ingredients.map((ing) => ing.amount);
+  $("#recipe-remember").checked = false;
+  renderRecipeAmounts();
+}
+
+async function onRecipeSubmit(event) {
+  event.preventDefault();
+  const recipe = state.recipe;
+  if (!recipe || $("#recipe-submit").disabled) return;
+  const { time, type } = state.recipeWhen;
+  const remember = $("#recipe-remember").checked && !$("#recipe-remember").disabled;
+  const dialog = $("#dlg-recipe");
+  setBusy(dialog, $("#recipe-busy"), true);
+  try {
+    const meal = await api(`/api/recipes/${recipe.id}/eat`, {
+      method: "POST",
+      json: { amounts: state.recipeAmounts, eaten_at: time, meal_type: type, remember },
+    });
+    setBusy(dialog, $("#recipe-busy"), false);
+    dialog.close();
+    $("#dlg-add").close();
+    $("#dlg-meal").close();
+    goToDay(meal.eaten_at.slice(0, 10));
+    toast(`${mealTitle(meal)}: ${fmt(meal.kcal)} kcal eingetragen${remember ? " · Mengen gemerkt" : ""}`);
+  } catch (err) {
+    setBusy(dialog, $("#recipe-busy"), false);
+    toast(err.message, true);
+    loadRecipes();
+  }
+}
+
+/* ---- Anlegen und bearbeiten */
+
+function openRecipeEditor(recipe, { then = "entry", name = "", lines = "" } = {}) {
+  state.redit = {
+    id: recipe ? recipe.id : null,
+    then, // „entry“: danach gleich eintragen; „toast“: nur speichern
+    open: -1, // Zutat, deren Werte gerade aufgeklappt sind
+    ingredients: recipe ? recipe.ingredients.map((ing) => ({ ...ing })) : [],
+  };
+  $("#redit-title").textContent = recipe ? "Gericht bearbeiten" : "Neues Gericht";
+  $("#redit-name").value = recipe ? recipe.name : name;
+  $("#redit-lines").value = lines;
+  $("#redit-delete").hidden = !recipe;
+  renderReditList();
+  const dialog = $("#dlg-recipe-edit");
+  setBusy(dialog, $("#redit-busy"), false);
+  dialog.showModal();
+  dialog.scrollTop = 0;
+}
+
+function ingredientProblem(ing) {
+  if (!ing.name || !ing.name.trim()) return "Name fehlt";
+  if (ing.kcal_100 == null || !Number.isFinite(ing.kcal_100) || ing.kcal_100 < 0 || ing.kcal_100 > 950) {
+    return "kcal pro 100 g fehlen";
+  }
+  if (!Number.isFinite(ing.amount) || ing.amount < 0 || ing.amount > 5000) return "Menge prüfen";
+  for (const m of MACRO_KEYS) {
+    const value = ing[`${m}_100`];
+    if (value != null && !(Number.isFinite(value) && value >= 0 && value <= 100)) return "Nährwerte prüfen (0–100 g)";
+  }
+  return null;
+}
+
+function ingredientMeta(ing) {
+  const problem = ingredientProblem(ing);
+  const parts = [ing.amount > 0 ? `${numText(ing.amount)} ${ing.unit}` : "diesmal 0"];
+  if (problem) {
+    parts.push(problem);
+  } else {
+    if (ing.amount > 0) parts.push(`${fmt(ingredientKcal(ing))} kcal`);
+    parts.push(`${fmt(ing.kcal_100)} kcal/100 ${ing.unit}`, SOURCE_LABELS[ing.source]);
+    if (ing.note) parts.push(ing.note);
+  }
+  return parts.filter(Boolean).join(" · ");
+}
+
+function renderReditList() {
+  const { ingredients, open } = state.redit;
+  $("#redit-empty").hidden = ingredients.length > 0;
+  $("#redit-list").innerHTML = ingredients
+    .map((ing, i) => {
+      const macro = (key, label) =>
+        `<label>${label}<input data-f="${key}" inputmode="decimal" autocomplete="off" value="${numText(ing[key])}"></label>`;
+      const edit =
+        i === open
+          ? `
+        <div class="ing-edit">
+          <label class="wide">Name<input data-f="name" maxlength="80" autocomplete="off" value="${esc(ing.name)}"></label>
+          <label>Menge<input data-f="amount" inputmode="decimal" autocomplete="off" value="${numText(ing.amount)}"></label>
+          <label>Einheit<select data-f="unit">
+            <option value="g" ${ing.unit === "g" ? "selected" : ""}>g</option>
+            <option value="ml" ${ing.unit === "ml" ? "selected" : ""}>ml</option>
+          </select></label>
+          ${macro("kcal_100", "kcal")}
+          ${macro("protein_100", "Eiweiß g")}
+          ${macro("carbs_100", "Kohlenhydr. g")}
+          ${macro("fat_100", "Fett g")}
+          ${macro("fiber_100", "Ballastst. g")}
+          ${macro("sugar_100", "Zucker g")}
+          <p class="hint">kcal und Nährwerte pro 100 g bzw. 100 ml – z. B. von der Packung.</p>
+        </div>`
+          : "";
+      return `
+      <li class="ing" data-i="${i}">
+        <button type="button" class="ing-main" data-act="toggle" aria-expanded="${i === open}">
+          <span class="ing-name">${esc(ing.name || "Neue Zutat")}</span>
+          <span class="ing-meta ${ingredientProblem(ing) ? "warn-text" : ""}">${esc(ingredientMeta(ing))}</span>
+        </button>
+        <button type="button" class="ing-remove" data-act="remove" aria-label="${esc(ing.name || "Zutat")} entfernen">✕</button>
+        ${edit}
+      </li>`;
+    })
+    .join("");
+  updateReditSum();
+}
+
+function updateReditSum() {
+  const usable = state.redit.ingredients.filter((ing) => !ingredientProblem(ing));
+  $("#redit-sum").textContent = usable.length ? `${sumText(recipeSums(usable))} (gewohnte Mengen)` : "";
+}
+
+function onReditListClick(event) {
+  const button = event.target.closest("[data-act]");
+  const li = event.target.closest(".ing");
+  if (!button || !li) return;
+  const i = Number(li.dataset.i);
+  const r = state.redit;
+  if (button.dataset.act === "remove") {
+    r.ingredients.splice(i, 1);
+    if (r.open === i) r.open = -1;
+    else if (r.open > i) r.open -= 1;
+  } else {
+    r.open = r.open === i ? -1 : i;
+  }
+  renderReditList();
+}
+
+function onReditInput(event) {
+  const field = event.target.dataset.f;
+  const li = event.target.closest(".ing");
+  if (!field || !li) return;
+  const ing = state.redit.ingredients[Number(li.dataset.i)];
+  if (field === "name") {
+    ing.name = event.target.value;
+  } else if (field === "unit") {
+    ing.unit = event.target.value;
+  } else {
+    const value = parseNum(event.target.value);
+    if (field === "amount") {
+      ing.amount = value == null ? 0 : value;
+      ing.note = null; // z. B. „1 Banane ≈ 120 g“ passt dann nicht mehr
+    } else {
+      ing[field] = value;
+      ing.source = "eigene";
+    }
+  }
+  $(".ing-name", li).textContent = ing.name || "Neue Zutat";
+  const meta = $(".ing-meta", li);
+  meta.textContent = ingredientMeta(ing);
+  meta.classList.toggle("warn-text", !!ingredientProblem(ing));
+  updateReditSum();
+}
+
+async function onReditLookup() {
+  const text = $("#redit-lines").value.trim();
+  if (!text) {
+    toast("Erst Zutaten eintippen, z. B. „60 g Haferflocken“.", true);
+    $("#redit-lines").focus();
+    return;
+  }
+  const dialog = $("#dlg-recipe-edit");
+  setBusy(dialog, $("#redit-busy"), true);
+  try {
+    const result = await api("/api/recipes/lookup", { method: "POST", json: { text } });
+    state.redit.ingredients.push(...result.ingredients);
+    state.redit.open = -1;
+    $("#redit-lines").value = "";
+    renderReditList();
+    const n = result.ingredients.length;
+    const cost = result.cost_usd ? ` für ca. ${cents(result.cost_usd)}` : "";
+    toast(`${n} ${n === 1 ? "Zutat" : "Zutaten"} ergänzt${cost} – Mengen kurz prüfen`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    setBusy(dialog, $("#redit-busy"), false);
+  }
+}
+
+function onReditManual() {
+  const r = state.redit;
+  r.ingredients.push({
+    name: "",
+    amount: 100,
+    unit: "g",
+    kcal_100: null,
+    protein_100: null,
+    carbs_100: null,
+    fat_100: null,
+    fiber_100: null,
+    sugar_100: null,
+    source: "eigene",
+    code: null,
+    note: null,
+  });
+  r.open = r.ingredients.length - 1;
+  renderReditList();
+  $(`#redit-list .ing[data-i="${r.open}"] input[data-f="name"]`).focus();
+}
+
+function addBarcodeIngredient(p, amount) {
+  const brand = p.brand && !p.name.toLowerCase().includes(p.brand.toLowerCase()) ? ` (${p.brand})` : "";
+  const macro = (value) => (value != null && value >= 0 && value <= 100 ? Math.round(value * 10) / 10 : null);
+  state.redit.ingredients.push({
+    name: (p.name + brand).slice(0, 80),
+    amount,
+    unit: p.unit,
+    kcal_100: p.kcal_100,
+    protein_100: macro(p.protein_100),
+    carbs_100: macro(p.carbs_100),
+    fat_100: macro(p.fat_100),
+    fiber_100: macro(p.fiber_100),
+    sugar_100: macro(p.sugar_100),
+    source: "barcode",
+    code: p.code,
+    note: null,
+  });
+  state.redit.open = -1;
+  renderReditList();
+  toast(`${p.name} als Zutat übernommen`);
+}
+
+async function onReditSave(event) {
+  event.preventDefault();
+  const r = state.redit;
+  const name = $("#redit-name").value.trim();
+  if (!name) {
+    toast("Bitte dem Gericht einen Namen geben.", true);
+    $("#redit-name").focus();
+    return;
+  }
+  if ($("#redit-lines").value.trim()) {
+    toast("Die eingetippten Zutaten erst mit „Nährwerte von der KI holen“ übernehmen – oder das Feld leeren.", true);
+    return;
+  }
+  if (!r.ingredients.length) {
+    toast("Bitte mindestens eine Zutat hinzufügen.", true);
+    return;
+  }
+  const bad = r.ingredients.findIndex((ing) => ingredientProblem(ing));
+  if (bad >= 0) {
+    r.open = bad;
+    renderReditList();
+    toast(`${r.ingredients[bad].name || "Zutat"}: ${ingredientProblem(r.ingredients[bad])}.`, true);
+    return;
+  }
+  if (!r.ingredients.some((ing) => ing.amount > 0)) {
+    toast("Bitte bei mindestens einer Zutat eine Menge angeben.", true);
+    return;
+  }
+  try {
+    const saved = await api(r.id ? `/api/recipes/${r.id}` : "/api/recipes", {
+      method: r.id ? "PUT" : "POST",
+      json: { name, ingredients: r.ingredients },
+    });
+    $("#dlg-recipe-edit").close();
+    loadRecipes();
+    if (r.then === "entry") openRecipeEntry(saved);
+    else toast(`„${saved.name}“ gespeichert – zu finden unter „＋ Mahlzeit“`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function onReditDelete() {
+  const r = state.redit;
+  if (!r.id || !confirm("Dieses Gericht löschen? Schon eingetragene Mahlzeiten bleiben erhalten.")) return;
+  try {
+    await api(`/api/recipes/${r.id}`, { method: "DELETE" });
+    $("#dlg-recipe-edit").close();
+    $("#dlg-recipe").close();
+    loadRecipes();
+    toast("Gericht gelöscht");
+  } catch (err) {
     toast(err.message, true);
   }
 }
@@ -704,7 +1207,7 @@ function renderMealDetail(meal) {
       body += `<div class="note warn"><p>Auf dem Foto wurde kein Essen erkannt. Ergänze unten eine Beschreibung und schätze neu – oder trage die Kalorien selbst ein.</p></div>`;
     }
     const range =
-      meal.kcal_min != null && meal.kcal_max && meal.kcal_max > 0
+      meal.model && meal.kcal_min != null && meal.kcal_max && meal.kcal_max > 0
         ? `<span class="detail-range">KI-Schätzung ${fmt(meal.kcal_ai)} kcal, realistisch ${fmt(meal.kcal_min)}–${fmt(meal.kcal_max)} kcal</span>`
         : "";
     body += `
@@ -718,7 +1221,17 @@ function renderMealDetail(meal) {
         <div class="macro-box"><b>${fmt(meal.protein_g)} g</b><span><i class="dot-protein"></i>Eiweiß</span></div>
         <div class="macro-box"><b>${fmt(meal.carbs_g)} g</b><span><i class="dot-carbs"></i>Kohlenhydr.</span></div>
         <div class="macro-box"><b>${fmt(meal.fat_g)} g</b><span><i class="dot-fat"></i>Fett</span></div>
-      </div>`;
+      </div>
+      ${
+        meal.fiber_g != null || meal.sugar_g != null
+          ? `<p class="macro-more">${[
+              meal.sugar_g != null ? `davon Zucker ${fmt1(meal.sugar_g)} g` : "",
+              meal.fiber_g != null ? `Ballaststoffe ${fmt1(meal.fiber_g)} g` : "",
+            ]
+              .filter(Boolean)
+              .join(" · ")}</p>`
+          : ""
+      }`;
     if (meal.items.length) {
       body += `
         <table class="items"><tbody>
@@ -738,9 +1251,15 @@ function renderMealDetail(meal) {
       const cost = meal.ai_cost_usd ? ` · KI-Kosten ca. ${cents(meal.ai_cost_usd)}` : "";
       body += `<p class="model-line">Geschätzt mit ${esc(meal.model_label)}${cost}</p>`;
     }
+    const recipeButton = meal.recipe_id
+      ? '<button type="button" class="btn secondary" data-action="recipe-again">🍲 Mengen anpassen &amp; nochmal eintragen</button>'
+      : meal.items.length && meal.is_food !== false
+        ? '<button type="button" class="btn secondary" data-action="save-recipe">⭐ Als eigenes Gericht speichern</button>'
+        : "";
     body += `
       <div class="detail-repeat stack">
         <button type="button" class="btn secondary" data-action="repeat">🔁 Heute nochmal essen</button>
+        ${recipeButton}
       </div>`;
   }
 
@@ -840,6 +1359,21 @@ async function onMealDetailClick(event) {
   if (!meal || !action) return;
   if (action === "retry") {
     await reanalyze(meal);
+  } else if (action === "save-recipe") {
+    openRecipeEditor(null, {
+      then: "toast",
+      name: meal.dish_name || "",
+      lines: meal.items.map((item) => `${item.portion} ${item.name}`).join("\n"),
+    });
+  } else if (action === "recipe-again") {
+    try {
+      state.recipes = await api("/api/recipes");
+      const recipe = state.recipes.find((r) => r.id === meal.recipe_id);
+      if (!recipe) throw new Error("Dieses Gericht gibt es nicht mehr.");
+      openRecipeEntry(recipe);
+    } catch (err) {
+      toast(err.message, true);
+    }
   } else if (action === "repeat") {
     try {
       const copy = await api(`/api/meals/${meal.id}/repeat`, { method: "POST", json: { eaten_at: nowLocal() } });
@@ -872,34 +1406,26 @@ async function loadHistory() {
     renderHistoryEnergy(data.energy);
     renderHistoryList(data);
     renderWeight(await api("/api/weight?days=90"));
+    renderBody(await api("/api/body?days=90"));
   } catch (err) {
     toast(err.message, true);
   }
 }
 
-/* Gewicht: gewogen (Punkte) und laut Kalorienbilanz (gestrichelt) */
-function renderWeight(data) {
-  const chart = $("#weight-chart");
-  const hint = $("#weight-hint");
-  if (!data.measured_count) {
-    chart.innerHTML = "";
-    hint.textContent =
-      "Noch kein Gewicht eingetragen. Trag es in der Tagesansicht ein („Aktivität eintragen“) oder schick es " +
-      "per Kurzbefehl aus Apple Health – dann siehst du hier gewogenes und berechnetes Gewicht nebeneinander.";
-    return;
-  }
-  // Erst ab dem ersten Wert zeichnen, sonst bleibt links viel leere Fläche
-  const first = data.points.findIndex((p) => p.weight != null || p.estimate != null);
-  const points = data.points.slice(Math.max(0, first));
-  const values = points.flatMap((p) => [p.weight, p.estimate]).filter((v) => v != null);
+/* Verlaufsdiagramm (Gewicht, Körperfett, Magermasse): Linien und Punkte über die Tage.
+   Gezeichnet wird erst ab dem ersten Wert, sonst bleibt links viel leere Fläche. */
+function trendSvg({ points: all, lines = [], dots = [], label, minSpan = 2, height = 140 }) {
+  const series = [...lines, ...dots];
+  const first = all.findIndex((p) => series.some((s) => p[s.key] != null));
+  const points = all.slice(Math.max(0, first));
+  const values = points.flatMap((p) => series.map((s) => p[s.key])).filter((v) => v != null);
   let low = Math.min(...values);
   let high = Math.max(...values);
-  const pad = Math.max(0.4, (2 - (high - low)) / 2);
+  const pad = Math.max(0.4, (minSpan - (high - low)) / 2);
   low = Math.floor((low - pad) * 2) / 2;
   high = Math.ceil((high + pad) * 2) / 2;
 
   const width = 300;
-  const height = 140;
   const left = 30;
   const top = 8;
   const bottom = 18;
@@ -913,14 +1439,15 @@ function renderWeight(data) {
       .filter(Boolean);
     return coords.length > 1 ? `<polyline points="${coords.join(" ")}"></polyline>` : "";
   };
-  const dots = points
-    .map((p, i) =>
-      p.weight == null
-        ? ""
-        : `<circle cx="${x(i).toFixed(1)}" cy="${y(p.weight).toFixed(1)}" r="2.8">
-             <title>${shortDay(p.date)}: ${fmt1(p.weight)} kg</title></circle>`,
-    )
-    .join("");
+  const dotGroup = ({ key, cls, unit, r = 2.8 }) =>
+    `<g class="${cls}">${points
+      .map((p, i) =>
+        p[key] == null
+          ? ""
+          : `<circle cx="${x(i).toFixed(1)}" cy="${y(p[key]).toFixed(1)}" r="${r}">
+               <title>${shortDay(p.date)}: ${fmt1(p[key])} ${unit}</title></circle>`,
+      )
+      .join("")}</g>`;
   const grid = [low, (low + high) / 2, high]
     .map(
       (v) => `
@@ -937,18 +1464,39 @@ function renderWeight(data) {
       return `<text x="${x(i).toFixed(1)}" y="${height - 4}" text-anchor="${anchor}">${text}</text>`;
     })
     .join("");
-
-  chart.innerHTML = `
-    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Gewicht der letzten ${data.days} Tage">
+  return `
+    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${esc(label)}">
       ${grid}
-      <g class="est-line">${path("estimate")}</g>
-      <g class="weight-line">${path("weight")}</g>
-      <g class="weight-dots">${dots}</g>
+      ${lines.map((s) => `<g class="${s.cls}">${path(s.key)}</g>`).join("")}
+      ${dots.map(dotGroup).join("")}
       ${labels}
-    </svg>
+    </svg>`;
+}
+
+/* Gewicht: gewogen (Punkte) und laut Kalorienbilanz (gestrichelt) */
+function renderWeight(data) {
+  const chart = $("#weight-chart");
+  const hint = $("#weight-hint");
+  if (!data.measured_count) {
+    chart.innerHTML = "";
+    hint.textContent =
+      "Noch kein Gewicht eingetragen. Trag es in der Tagesansicht ein („Aktivität eintragen“) oder schick es " +
+      "per Kurzbefehl aus Apple Health – dann siehst du hier gewogenes und berechnetes Gewicht nebeneinander.";
+    return;
+  }
+  chart.innerHTML = `
+    ${trendSvg({
+      points: data.points,
+      lines: [
+        { key: "estimate", cls: "est-line" },
+        { key: "weight", cls: "weight-line" },
+      ],
+      dots: [{ key: "weight", cls: "weight-dots", unit: "kg" }],
+      label: `Gewicht der letzten ${data.days} Tage`,
+    })}
     <div class="chart-legend">
       <span><i class="lg-weight"></i>gewogen</span>
-      ${values.length > data.measured_count ? '<span><i class="lg-est"></i>laut Kalorienbilanz</span>' : ""}
+      ${data.points.some((p) => p.estimate != null) ? '<span><i class="lg-est"></i>laut Kalorienbilanz</span>' : ""}
     </div>`;
 
   const c = data.compare;
@@ -966,6 +1514,49 @@ function renderWeight(data) {
   }
   if (data.profile_missing) text += " Für die berechnete Linie fehlen noch Körperdaten (Einstellungen).";
   hint.textContent = text;
+}
+
+/* Körperfett und Magermasse von der Waage: einzelne Messungen (Punkte) und Ø 7 Tage (Linie) */
+function renderBody(data) {
+  const card = $("#body-card");
+  card.hidden = !data.body_fat_count && !data.lean_count;
+  if (card.hidden) return;
+  const chart = (key, unit, cls, label) =>
+    trendSvg({
+      points: data.points,
+      lines: [{ key: `${key}_avg`, cls: `avg-line ${cls}` }],
+      dots: [{ key, cls: `raw-dots ${cls}`, unit, r: 2.2 }],
+      label,
+      height: 120,
+    });
+  $("#fat-block").hidden = !data.body_fat_count;
+  $("#fat-chart").innerHTML = data.body_fat_count
+    ? chart("body_fat", "%", "c-fat", `Körperfett der letzten ${data.days} Tage`)
+    : "";
+  $("#lean-block").hidden = !data.lean_count;
+  $("#lean-chart").innerHTML = data.lean_count
+    ? chart("lean", "kg", "c-lean", `Magermasse der letzten ${data.days} Tage`)
+    : "";
+
+  const since = (c) => parseDay(c.since).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
+  const parts = [];
+  const fat = data.body_fat_change;
+  const lean = data.lean_change;
+  if (fat) {
+    parts.push(
+      `Körperfett ${fmt1(fat.from)} → ${fmt1(fat.to)} % (${sign(Math.round(fat.change * 10))}${fmt1(Math.abs(fat.change))} Prozentpunkte)`,
+    );
+  }
+  if (lean) parts.push(`Magermasse ${fmt1(lean.from)} → ${fmt1(lean.to)} kg (${signedKg(lean.change)})`);
+  let text = parts.length
+    ? `Seit ${since(fat || lean)}, jeweils Ø ${data.avg_days} Tage: ${parts.join(", ")}. `
+    : "Sobald Messungen über mehr als eine Woche da sind, steht hier die Veränderung. ";
+  text +=
+    "Die Waage schätzt das per Strommessung – einzelne Werte schwanken je nach Wasserhaushalt oft um " +
+    "1–2 Prozentpunkte. Aussagekräftig ist nur der Trend über Wochen, am besten immer zur gleichen Zeit " +
+    "wiegen (z. B. morgens nach dem Aufstehen).";
+  if (data.lean_derived) text += " Wo die Magermasse fehlt, ist sie aus Gewicht und Körperfett errechnet.";
+  $("#body-hint").textContent = text;
 }
 
 function renderChart({ goal, days }) {
@@ -1159,6 +1750,15 @@ function renderWeek(data) {
         ${stat(s.avg_steps == null ? "–" : fmt(s.avg_steps), "Ø Schritte")}
         ${stat(s.est_change_kg == null ? "–" : signedKg(s.est_change_kg), "Gewicht geschätzt")}
       </div>
+      ${
+        s.avg_fiber_g == null
+          ? ""
+          : `<div class="stat-row">
+              ${stat(`${fmt(s.avg_fiber_g)} g`, "Ø Ballaststoffe (DGE: ab 30)")}
+              ${stat(s.avg_sugar_g == null ? "–" : `${fmt(s.avg_sugar_g)} g`, "Ø Zucker")}
+              ${stat(s.avg_carbs_g == null ? "–" : `${fmt(s.avg_carbs_g)} g`, "Ø Kohlenhydrate")}
+            </div>`
+      }
       ${weighed}
       ${hint ? `<p class="hint">${esc(hint)}</p>` : ""}
       <ul class="week-days">${dayRows}</ul>`;
@@ -1462,6 +2062,7 @@ function renderAICosts(data) {
     const parts = [];
     if (m.meals) parts.push(`${fmt(m.meals)} ${m.meals === 1 ? "Schätzung" : "Schätzungen"}`);
     if (m.reports) parts.push(`${fmt(m.reports)} ${m.reports === 1 ? "Wochenbericht" : "Wochenberichte"}`);
+    if (m.lookups) parts.push(`${fmt(m.lookups)} ${m.lookups === 1 ? "Zutaten-Abfrage" : "Zutaten-Abfragen"}`);
     const mine = m.mine_usd < m.cost_usd ? ` · davon deine ${usd(m.mine_usd)}` : "";
     return `
       <li>
@@ -1855,7 +2456,21 @@ function bindEvents() {
   });
   $("#goal-suggest").addEventListener("click", onGoalSuggestClick);
   $("#form-add").addEventListener("submit", onAddSubmit);
-  $("#barcode-open").addEventListener("click", openBarcodeDialog);
+  $("#barcode-open").addEventListener("click", () => openBarcodeDialog("meal"));
+  $("#add-recipe-list").addEventListener("click", onRecipeChipClick);
+  $("#recipe-new-open").addEventListener("click", () => openRecipeEditor(null, { then: "entry" }));
+  $("#recipe-amounts").addEventListener("input", onRecipeAmountInput);
+  $("#recipe-amounts").addEventListener("click", onRecipeStep);
+  $("#recipe-reset").addEventListener("click", onRecipeReset);
+  $("#recipe-edit").addEventListener("click", () => openRecipeEditor(state.recipe, { then: "entry" }));
+  $("#form-recipe").addEventListener("submit", onRecipeSubmit);
+  $("#redit-list").addEventListener("click", onReditListClick);
+  $("#redit-list").addEventListener("input", onReditInput);
+  $("#redit-lookup").addEventListener("click", onReditLookup);
+  $("#redit-barcode").addEventListener("click", () => openBarcodeDialog("ingredient"));
+  $("#redit-manual").addEventListener("click", onReditManual);
+  $("#redit-delete").addEventListener("click", onReditDelete);
+  $("#form-recipe-edit").addEventListener("submit", onReditSave);
   $("#add-share-user").addEventListener("change", updateShare);
   $("#barcode-photo").addEventListener("change", onBarcodePhoto);
   $("#barcode-search").addEventListener("click", onBarcodeSearch);

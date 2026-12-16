@@ -103,7 +103,10 @@ def diary_text(conn: sqlite3.Connection, user: sqlite3.Row, monday: date, stats:
         if info["meals"]:
             head += (
                 f"{_n(info['intake'])} kcal gegessen (Eiweiß {info['protein_g']} g, Kohlenhydrate "
-                f"{info['carbs_g']} g, Fett {info['fat_g']} g)"
+                f"{info['carbs_g']} g, Fett {info['fat_g']} g"
+                + (f", Ballaststoffe {info['fiber_g']} g" if info["fiber_g"] is not None else "")
+                + (f", Zucker {info['sugar_g']} g" if info["sugar_g"] is not None else "")
+                + ")"
             )
         else:
             head += "nichts eingetragen"
@@ -114,6 +117,8 @@ def diary_text(conn: sqlite3.Connection, user: sqlite3.Row, monday: date, stats:
             extra.append(f"{_n(info['steps'])} Schritte")
         if info["weight_kg"]:
             extra.append(f"gewogen {_n(info['weight_kg'], 1)} kg")
+        if info["body_fat_pct"]:
+            extra.append(f"Körperfett laut Waage {_n(info['body_fat_pct'], 1)} %")
         if info["status"] == "unvollstaendig":
             extra.append("vermutlich nicht alles eingetragen")
         if info["status"] == "heute":
@@ -128,7 +133,10 @@ def diary_text(conn: sqlite3.Connection, user: sqlite3.Row, monday: date, stats:
                 continue
             line = (
                 f"  - {meal['eaten_at'][11:16]} {kind}: {name} ({_n(meal['kcal'])} kcal, "
-                f"E {_n(meal['protein_g'])} g, KH {_n(meal['carbs_g'])} g, F {_n(meal['fat_g'])} g)"
+                f"E {_n(meal['protein_g'])} g, KH {_n(meal['carbs_g'])} g, F {_n(meal['fat_g'])} g"
+                + (f", Ballaststoffe {_n(meal['fiber_g'])} g" if meal["fiber_g"] is not None else "")
+                + (f", Zucker {_n(meal['sugar_g'])} g" if meal["sugar_g"] is not None else "")
+                + ")"
             )
             items = json.loads(meal["items_json"]) if meal["items_json"] else []
             if items:
@@ -149,7 +157,10 @@ def diary_text(conn: sqlite3.Connection, user: sqlite3.Row, monday: date, stats:
         lines.append(
             f"- Durchschnitt an vollständig erfassten Tagen: {_n(stats['avg_intake'])} kcal gegessen, "
             f"Eiweiß {_n(stats['avg_protein_g'])} g, Kohlenhydrate {_n(stats['avg_carbs_g'])} g, "
-            f"Fett {_n(stats['avg_fat_g'])} g."
+            f"Fett {_n(stats['avg_fat_g'])} g"
+            + (f", Ballaststoffe {_n(stats['avg_fiber_g'])} g" if stats["avg_fiber_g"] is not None else "")
+            + (f", Zucker {_n(stats['avg_sugar_g'])} g" if stats["avg_sugar_g"] is not None else "")
+            + "."
         )
     if stats["avg_expenditure"] is not None:
         lines.append(

@@ -175,6 +175,11 @@ main { max-width: 640px; margin: 0 auto; padding: 0 16px; }
 .macro { display: grid; grid-template-columns: 10px 1fr auto; align-items: center; gap: 8px; }
 .macro i { width: 10px; height: 10px; border-radius: 3px; }
 .macro b { font-variant-numeric: tabular-nums; font-weight: 600; }
+.macro.sub { color: var(--muted); font-size: 0.82rem; margin-top: -3px; }
+.macro.sub span { padding-left: 8px; }
+.macro.sub b { font-weight: 500; }
+.dot-fiber { background: #8d6e4f; }
+.macro-more { margin: 8px 0 0; font-size: 0.85rem; color: var(--muted); text-align: center; }
 .dot-protein { background: var(--protein); }
 .dot-carbs { background: var(--carbs); }
 .dot-fat { background: var(--fat); }
@@ -680,6 +685,18 @@ dialog.sheet:has(.busy:not([hidden])) { overflow: hidden; }
 .chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .chart-legend i { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--accent); }
 .chart-legend i.lg-est { border-top: 2px dashed var(--muted); }
+.chart-legend i.lg-dot { width: 7px; height: 7px; border: 0; border-radius: 50%; background: var(--muted); opacity: 0.6; }
+.chart-legend i.lg-avg { border-top: 2px solid var(--muted); }
+
+/* Körperfett und Magermasse */
+.chart-sub { margin: 10px 0 0; font-size: 0.85rem; font-weight: 600; }
+.chart-sub .muted { font-weight: 400; font-size: 0.78rem; }
+.weight-chart .avg-line polyline { fill: none; stroke-width: 2; stroke-linejoin: round; stroke-linecap: round; }
+.weight-chart .raw-dots circle { opacity: 0.4; }
+.weight-chart .avg-line.c-fat polyline { stroke: var(--fat); }
+.weight-chart .raw-dots.c-fat circle { fill: var(--fat); }
+.weight-chart .avg-line.c-lean polyline { stroke: var(--protein); }
+.weight-chart .raw-dots.c-lean circle { fill: var(--protein); }
 
 /* KI-Kosten */
 .ai-costs { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
@@ -727,3 +744,53 @@ dialog.sheet:has(.busy:not([hidden])) { overflow: hidden; }
 /* Mitteilungen */
 .check { display: flex; align-items: center; gap: 10px; margin: 6px 0; font-size: 0.95rem; cursor: pointer; }
 .check input { width: 20px; height: 20px; accent-color: var(--accent); flex: none; }
+
+/* Meine Gerichte */
+.quick-new .quick-thumb { color: var(--accent-strong); font-size: 1.8rem; }
+.amount-list, .ing-list { list-style: none; margin: 10px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.amount-row {
+  display: grid; grid-template-columns: 1fr auto; grid-template-areas: "name name" "stepper kcal";
+  align-items: center; gap: 6px 12px; padding: 10px 12px; background: var(--soft); border-radius: var(--radius-sm);
+}
+.ar-name { grid-area: name; font-weight: 600; }
+.ar-name small { font-weight: 400; color: var(--muted); font-size: 0.8rem; margin-left: 6px; white-space: nowrap; }
+.stepper { grid-area: stepper; display: flex; align-items: center; gap: 6px; }
+.stepper button {
+  width: 40px; height: 40px; flex: none; border-radius: 50%; border: 1px solid var(--line); background: var(--card);
+  color: var(--text); font: inherit; font-size: 1.3rem; font-weight: 600; line-height: 1; cursor: pointer;
+}
+.stepper button:active { transform: scale(0.94); }
+.stepper input {
+  width: 76px; text-align: center; border: 1px solid var(--line); background: var(--card); color: var(--text);
+  border-radius: 10px; padding: 8px 6px; font-size: 16px; font-variant-numeric: tabular-nums;
+}
+.stepper .unit { color: var(--muted); min-width: 22px; }
+.ar-kcal { grid-area: kcal; text-align: right; font-weight: 600; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.amount-row.changed .stepper input { border-color: var(--accent); background: var(--accent-soft); }
+.amount-row.off .ar-name, .amount-row.off .ar-kcal { opacity: 0.5; }
+.amount-row.invalid .stepper input { border-color: var(--warn); }
+.invisible { visibility: hidden; }
+#recipe-sum { min-height: 2.8em; }
+.recipe-links { display: flex; justify-content: space-between; gap: 16px; margin-top: 8px; }
+.ing { display: grid; grid-template-columns: 1fr auto; background: var(--soft); border-radius: var(--radius-sm); }
+.ing-main {
+  display: flex; flex-direction: column; gap: 2px; min-width: 0; padding: 10px 12px; border: 0; background: none;
+  color: var(--text); font: inherit; text-align: left; cursor: pointer;
+}
+.ing-name { font-weight: 600; }
+.ing-meta { font-size: 0.8rem; color: var(--muted); }
+.ing-remove { width: 44px; border: 0; background: none; color: var(--muted); font-size: 1rem; cursor: pointer; }
+.ing-edit { grid-column: 1 / -1; display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; padding: 0 12px 12px; }
+.ing-edit label { display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; font-weight: 600; color: var(--muted); }
+.ing-edit label.wide { grid-column: 1 / -1; }
+.ing-edit input, .ing-edit select {
+  width: 100%; min-width: 0; border: 1px solid var(--line); background: var(--card); color: var(--text);
+  border-radius: 10px; padding: 8px; font-size: 16px;
+}
+.ing-edit .hint { grid-column: 1 / -1; margin: 0; }
+.ing-add { margin-top: 12px; padding: 12px; border: 1px dashed var(--line); border-radius: 14px; }
+.ing-add .field { margin-top: 0; }
+.ing-add > .btn { width: 100%; margin-top: 10px; }
+.ing-add-more { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.ing-add-more .btn { padding: 6px 8px; white-space: nowrap; }
+.redit-delete { width: 100%; margin-top: 12px; }

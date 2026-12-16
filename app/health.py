@@ -11,6 +11,8 @@ FIELDS = {
     "resting_kcal": ((300, 6000), True),
     "steps": ((1, 200000), True),
     "weight_kg": ((20, 400), False),
+    "body_fat_pct": ((3, 70), False),
+    "lean_mass_kg": ((10, 200), False),
 }
 
 # Andere Schreibweisen, die der Kurzbefehl schicken darf
@@ -19,6 +21,14 @@ ALIASES = {
     "resting_kcal": ("resting_kcal", "resting", "ruheenergie", "restingenergy"),
     "steps": ("steps", "schritte"),
     "weight_kg": ("weight_kg", "weight", "gewicht"),
+    "body_fat_pct": (
+        "body_fat_pct", "body_fat", "bodyfat", "body_fat_percentage", "fat_pct", "koerperfett", "körperfett",
+        "körperfettanteil", "koerperfettanteil",
+    ),
+    "lean_mass_kg": (
+        "lean_mass_kg", "lean_mass", "lean_body_mass", "leanbodymass", "magermasse", "fettfreie_masse",
+        "fettfreie_körpermasse",
+    ),
 }
 DATE_KEYS = ("date", "datum", "tag", "day")
 
@@ -43,7 +53,8 @@ def save(conn: sqlite3.Connection, user_id: int, day: date, values: dict, source
     )
     conn.execute(
         """DELETE FROM health_days WHERE user_id = ? AND day = ? AND active_kcal IS NULL
-           AND resting_kcal IS NULL AND steps IS NULL AND weight_kg IS NULL""",
+           AND resting_kcal IS NULL AND steps IS NULL AND weight_kg IS NULL
+           AND body_fat_pct IS NULL AND lean_mass_kg IS NULL""",
         (user_id, day.isoformat()),
     )
     conn.commit()
@@ -56,6 +67,87 @@ def latest_weight(conn: sqlite3.Connection, user_id: int) -> float | None:
         (user_id, date.today().isoformat()),
     ).fetchone()
     return row["weight_kg"] if row else None
+
+
+# ---------------------------------------------------------------- Körperfett und Magermasse
+
+AVG_DAYS = 7  # gleitender Durchschnitt über die Messungen der letzten 7 Tage
+
+
+def lean_mass(row) -> tuple[float | None, bool]:
+    """Magermasse eines Tages und ob sie aus Gewicht und Körperfett errechnet wurde."""
+    if row["lean_mass_kg"]:
+        return row["lean_mass_kg"], False
+    if row["body_fat_pct"] and row["weight_kg"]:
+        return round(row["weight_kg"] * (1 - row["body_fat_pct"] / 100), 1), True
+    return None, False
+
+
+def body_trend(conn: sqlite3.Connection, user_id: int, days: int = 90, today: date | None = None) -> dict:
+    """Körperfett (%) und Magermasse (kg) mit gleitendem 7-Tage-Durchschnitt.
+
+    Waagen messen das per Bioimpedanz – einzelne Werte schwanken stark, der Durchschnitt
+    über mehrere Messungen zeigt eher den Trend. Fehlt die Magermasse, wird sie aus Gewicht
+    und Körperfett errechnet (Gewicht minus Fettmasse).
+    """
+    today = today or date.today()
+    start = today - timedelta(days=days - 1)
+    first = start - timedelta(days=AVG_DAYS - 1)  # damit auch der erste Tag einen vollen Durchschnitt hat
+    rows = conn.execute(
+        """SELECT day, weight_kg, body_fat_pct, lean_mass_kg FROM health_days
+           WHERE user_id = ? AND day >= ? AND day <= ? AND (body_fat_pct IS NOT NULL OR lean_mass_kg IS NOT NULL)
+           ORDER BY day""",
+        (user_id, first.isoformat(), today.isoformat()),
+    ).fetchall()
+    measured: dict[str, dict] = {}
+    derived = False
+    for row in rows:
+        lean, is_derived = lean_mass(row)
+        derived = derived or is_derived
+        measured[row["day"]] = {"body_fat": row["body_fat_pct"], "lean": lean}
+
+    def window_avg(d: date, key: str) -> float | None:
+        values = [
+            measured[k][key]
+            for k in ((d - timedelta(days=i)).isoformat() for i in range(AVG_DAYS))
+            if k in measured and measured[k][key] is not None
+        ]
+        return round(sum(values) / len(values), 2) if values else None
+
+    points = []
+    for i in range(days):
+        d = start + timedelta(days=i)
+        m = measured.get(d.isoformat(), {})
+        point = {"date": d.isoformat(), "body_fat": m.get("body_fat"), "lean": m.get("lean"),
+                 "body_fat_avg": None, "lean_avg": None}
+        # Durchschnitt nur an Tagen mit Messung – sonst liefe die Linie nach der letzten Messung weiter
+        if point["body_fat"] is not None:
+            point["body_fat_avg"] = window_avg(d, "body_fat")
+        if point["lean"] is not None:
+            point["lean_avg"] = window_avg(d, "lean")
+        points.append(point)
+
+    def change(key: str) -> dict | None:
+        with_avg = [p for p in points if p[f"{key}_avg"] is not None]
+        if len(with_avg) < 2:
+            return None
+        a, b = with_avg[0], with_avg[-1]
+        if (date.fromisoformat(b["date"]) - date.fromisoformat(a["date"])).days < AVG_DAYS:
+            return None  # zu kurz, um etwas zu sagen
+        # Auf eine Stelle gerundet, damit „23,9 → 22,2“ und die Differenz zusammenpassen
+        before, after = round(a[f"{key}_avg"], 1), round(b[f"{key}_avg"], 1)
+        return {"since": a["date"], "from": before, "to": after, "change": round(after - before, 1)}
+
+    return {
+        "days": days,
+        "avg_days": AVG_DAYS,
+        "points": points,
+        "body_fat_count": sum(1 for p in points if p["body_fat"] is not None),
+        "lean_count": sum(1 for p in points if p["lean"] is not None),
+        "lean_derived": derived,
+        "body_fat_change": change("body_fat"),
+        "lean_change": change("lean"),
+    }
 
 
 # ---------------------------------------------------------------- Kurzbefehl
@@ -148,6 +240,8 @@ def parse_import(data: dict, today: date) -> tuple[date, dict, list[str]]:
                 number = decimal
         if number is None or number == 0:
             continue  # leer oder 0 heißt meist: keine Daten (z. B. iPhone gesperrt) – nichts überschreiben
+        if field == "body_fat_pct" and 0 < number < 1:
+            number *= 100  # Health speichert den Anteil (0,224); als Prozent gemeint sind 22,4 %
         if not low <= number <= high:
             notes.append(f"{key} = {number:g} liegt außerhalb von {low}–{high} und wurde ignoriert.")
             continue

@@ -5,14 +5,18 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 übersichtlich dokumentiert.
 
 - 📷 Foto aufnehmen oder aus der Galerie wählen, optional Beschreibung („halbe Portion“, „mit Hafermilch“)
-- 🔢 Schätzung mit Kalorien, Spanne, Eiweiß/Kohlenhydraten/Fett und den einzelnen Bestandteilen
+- 🔢 Schätzung mit Kalorien, Spanne, Eiweiß/Kohlenhydraten/Fett, Ballaststoffen und Zucker und den
+  einzelnen Bestandteilen
 - ✏️ Werte korrigieren oder mit einem Hinweis neu schätzen lassen
 - 🔁 Häufige Gerichte mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten
 - ▥ Verpacktes per Barcode: genaue Nährwerte von Open Food Facts, ohne KI-Kosten
+- 🍲 Meine Gerichte: eigene Gerichte aus Zutaten speichern, beim Eintragen die Mengen mit +/−
+  anpassen – die App rechnet selbst, ohne KI-Kosten
 - 🍽️ Gemeinsam gegessen: einmal fotografieren, bei beiden eintragen – jeder mit eigener Portion
 - 🎯 Kalorienziel aus dem echten Verbrauch ausrechnen lassen, Eiweißziel mit Fortschrittsbalken
 - 📅 Tagesansicht mit Kalorienziel, Verlauf der letzten 30 Tage, CSV-Export für Excel
-- ⚖️ Gewichtsverlauf: gewogenes Gewicht neben dem, was die Kalorienbilanz erwarten lässt
+- ⚖️ Gewichtsverlauf: gewogenes Gewicht neben dem, was die Kalorienbilanz erwarten lässt; dazu
+  Körperfett und Magermasse von der Waage mit 7-Tage-Durchschnitt
 - 🗓️ Essen für jeden Tag eintragen – auch nachträglich oder im Voraus (geplante Mahlzeiten)
 - 🔥 Kalorienverbrauch und -bilanz pro Tag, Aktivität aus Apple Health per Kurzbefehl (oder von Hand)
 - 📊 Wöchentlicher KI-Bericht: Wie gesund war die Woche, was reduzieren, was fehlte – plus
@@ -172,13 +176,26 @@ Tage ohne vollständige Einträge zählen mit der durchschnittlichen Bilanz). La
 Wochen deutlich auseinander, wird vermutlich nicht alles eingetragen oder der Verbrauch ist
 anders als gedacht – dann das Kalorienziel anpassen.
 
-Aktivität, Schritte und Gewicht lassen sich pro Tag von Hand eintragen („Aktivität eintragen“
-in der Tagesansicht) – oder automatisch vom iPhone holen:
+**Körperfett und Magermasse:** Misst deine Waage auch das (per Strom, „Bioimpedanz“), zeigt der
+Verlauf darunter beides mit einzelnen Messungen (Punkte) und dem Durchschnitt der letzten 7 Tage
+(Linie). Die Einzelwerte sind ungenau und schwanken je nach Wasserhaushalt, der Trend über Wochen
+ist trotzdem brauchbar – am besten immer zur gleichen Zeit wiegen, z. B. morgens nach dem
+Aufstehen. Schickt die Waage keine Magermasse, rechnet die App sie aus: Gewicht minus Fettmasse
+(so rechnen es die Waagen auch). Das Körperwasser gibt es in Apple Health nicht, es bleibt in der
+App der Waage.
+
+**Ballaststoffe und Zucker** schätzt die KI bei jedem Foto mit (kostet praktisch nichts extra),
+bei Barcodes kommen sie von Open Food Facts. Die Tagesansicht zeigt sie unter den Nährwerten
+(„davon Zucker“ ist der gesamte Zucker, auch aus Obst und Milch; die DGE empfiehlt mindestens
+30 g Ballaststoffe am Tag). Mahlzeiten von vor diesem Update haben keine Werte – dann steht „≥“ davor.
+
+Aktivität, Schritte, Gewicht und Körperfett lassen sich pro Tag von Hand eintragen („Aktivität
+eintragen“ in der Tagesansicht) – oder automatisch vom iPhone holen:
 
 ### Apple Health verbinden (iPhone-Kurzbefehl)
 
-Der Kurzbefehl liest heutige aktive Energie, Schritte und Gewicht aus Health und schickt sie an
-die App. Einmal einrichten, dann läuft er jeden Abend von selbst.
+Der Kurzbefehl liest heutige aktive Energie, Schritte, Gewicht und Körperfett aus Health und
+schickt sie an die App. Einmal einrichten, dann läuft er jeden Abend von selbst.
 
 **1. Schlüssel holen:** In der App unter Einstellungen → *Apple Health verbinden* →
 **„Schlüssel erstellen“**. Der Schlüssel (`Bearer kal_…`) und die Adresse werden nur einmal
@@ -186,27 +203,64 @@ angezeigt – am besten direkt auf dem iPhone machen und mit „Kopieren“ übe
 dafür über die Tailscale-Adresse (`https://…ts.net`), dann zeigt sie gleich die richtige Adresse.
 
 **2. Kurzbefehl bauen:** App *Kurzbefehle* → **+** → Name z. B. „Health an Kalorien“. Dann diese
-Aktionen hinzufügen (über die Suche unten, z. B. „Health“ eintippen):
+Aktionen hinzufügen (über die Suche unten, z. B. „Health“ eintippen). Gewicht und Körperfett kommen
+jeweils in einen eigenen **Wenn**-Block mit eigener Anfrage: An Tagen ohne Wiegen wird der Teil
+einfach übersprungen, Aktivität und Schritte kommen trotzdem an.
 
-1. **Health-Messungen suchen** (engl. *Find Health Samples*): Typ **Aktive Energie**,
-   Filter **Startdatum ist heute**, **Gruppieren nach: Tag**.
+1. **Health-Messungen suchen** (engl. *Find Health Samples*): Typ **Aktive Energie**
+   (*Active Energy*), Filter **Startdatum ist heute**, **Gruppieren nach: Tag**.
 2. **Statistik berechnen** (*Calculate Statistics*): **Summe**.
-3. Noch einmal **Health-Messungen suchen**: Typ **Schritte**, **Startdatum ist heute**,
+3. Noch einmal **Health-Messungen suchen**: Typ **Schritte** (*Steps*), **Startdatum ist heute**,
    **Gruppieren nach: Tag**.
 4. **Statistik berechnen**: **Summe**.
-5. Noch einmal **Health-Messungen suchen**: Typ **Gewicht**, **Startdatum ist heute**.
-6. **Statistik berechnen**: **Durchschnitt**.
-7. **Inhalte von URL abrufen** (*Get Contents of URL*):
+5. **Inhalte von URL abrufen** (*Get Contents of URL*):
    - URL: die Adresse aus der App, z. B. `https://pi5.tailXXXX.ts.net/api/health/import`
    - Aufklappen → **Methode: POST**
    - **Header** hinzufügen: Schlüssel `Authorization`, Wert: der kopierte `Bearer kal_…`
-   - **Hauptteil der Anforderung: JSON**, drei Felder vom Typ **Zahl**:
-     `active_kcal` = Ergebnis aus Schritt 2, `steps` = Ergebnis aus Schritt 4,
-     `weight_kg` = Ergebnis aus Schritt 6 (jeweils über „Variable auswählen“)
-8. Optional **Ergebnis anzeigen** – dann meldet die App z. B.
-   „Gespeichert für 16.12.: 520 kcal aktiv, 8.432 Schritte“.
+   - **Hauptteil der Anforderung: JSON**, zwei Felder vom Typ **Zahl**:
+     `active_kcal` = Ergebnis aus Schritt 2, `steps` = Ergebnis aus Schritt 4 (jeweils über
+     „Variable auswählen“; den Namen links ins Feld *Schlüssel* tippen, die Variable rechts
+     ins Feld *Wert*)
+6. **Health-Messungen suchen**: Typ **Gewicht** (*Weight*), **Startdatum ist heute**, ohne Gruppieren.
+7. **Wenn** (*If*): Eingabe = die **Health-Messungen** aus Schritt 6, Bedingung **hat einen Wert**
+   (*has any value*). Kurzbefehle fügt *Wenn … Sonst … Ende* als Block ein.
+8. Zwischen *Wenn* und *Sonst*: **Statistik berechnen** → **Durchschnitt**, darunter eine Kopie
+   der Anfrage aus Schritt 5 (lange drücken → *Duplizieren*, dann hineinziehen). In der Kopie die
+   beiden Felder löschen und ein Feld **Zahl** `weight_kg` = **Statistik** anlegen.
+9. Nach *Ende* dasselbe noch einmal für das Körperfett: **Health-Messungen suchen** mit Typ
+   **Körperfettanteil** (*Body Fat Percentage*), **Startdatum ist heute**; **Wenn** … **hat einen
+   Wert**; darin **Statistik berechnen** → **Durchschnitt** und eine Kopie der Anfrage mit dem Feld
+   **Zahl** `body_fat_pct` = **Statistik**. Ob 22,4 oder 0,224 ankommt, ist egal – die App
+   versteht beides.
+10. Optional ganz am Ende **Ergebnis anzeigen** mit dem Ergebnis der ersten Anfrage – dann meldet
+    die App z. B. „Gespeichert für 16.12.: 520 kcal aktiv, 8.432 Schritte“.
 
-Einmal mit ▶︎ testen. Beim ersten Mal fragt das iPhone, ob der Kurzbefehl Health lesen darf – erlauben.
+Am Ende sieht der Kurzbefehl so aus:
+
+```
+Health-Messungen suchen (Aktive Energie, heute, nach Tag) → Statistik: Summe
+Health-Messungen suchen (Schritte, heute, nach Tag)       → Statistik: Summe
+Inhalte von URL abrufen (active_kcal, steps)
+Health-Messungen suchen (Gewicht, heute)
+Wenn Health-Messungen hat einen Wert
+    Statistik: Durchschnitt
+    Inhalte von URL abrufen (weight_kg)
+Sonst
+Ende
+Health-Messungen suchen (Körperfettanteil, heute)
+Wenn Health-Messungen hat einen Wert
+    Statistik: Durchschnitt
+    Inhalte von URL abrufen (body_fat_pct)
+Sonst
+Ende
+```
+
+Die Magermasse muss der Kurzbefehl nicht schicken – die App rechnet sie aus Gewicht und Körperfett
+aus. Wer den Wert der Waage selbst haben will: noch ein Block wie in Schritt 9 mit
+**Fettfreie Körpermasse** (*Lean Body Mass*) und dem Feld `lean_mass_kg`.
+
+Einmal mit ▶︎ testen. Beim ersten Mal fragt das iPhone, ob der Kurzbefehl Health lesen darf –
+erlauben (auch für Gewicht und Körperfett).
 
 **3. Automatisch jeden Abend:** *Kurzbefehle* → *Automation* → **+** → **Tageszeit**, z. B.
 22:30, täglich → **Sofort ausführen** → den Kurzbefehl auswählen.
@@ -222,6 +276,25 @@ Gut zu wissen:
   Den Kurzbefehl einfach später von Hand starten – jeder Lauf ersetzt die Werte von heute.
 - Für die Frau: eigener Schlüssel aus ihrem Login, eigener Kurzbefehl auf ihrem iPhone.
 - Auf Android gibt es keinen solchen Kurzbefehl – dort die Werte von Hand eintragen.
+
+## Meine Gerichte
+
+Für das, was du oft aus denselben Zutaten machst (Müsli, Bowl, Salat …): im Dialog „Mahlzeit
+erfassen“ auf *Als eigenes Gericht speichern* bzw. *＋ Neues Gericht* tippen, einen Namen geben und
+die Zutaten mit der Menge eintragen, die du meistens nimmst:
+
+- **Eintippen**, eine Zutat pro Zeile („60 g Haferflocken“, „1 Banane“), dann *Nährwerte von der KI
+  holen*: Die KI rechnet Stückangaben in Gramm um und ergänzt kcal, Eiweiß, Kohlenhydrate, Fett,
+  Ballaststoffe und Zucker pro 100 g. Das kostet einmalig etwa 1 Cent (mit Opus) und läuft mit geringer Gründlichkeit.
+- **Packung scannen**: Werte von Open Food Facts, wie beim Barcode.
+- **Selbst eintragen**: z. B. die Werte von der Packung abschreiben.
+
+Jede Zutat lässt sich antippen und korrigieren. Danach steht das Gericht oben in „Mahlzeit
+erfassen“: antippen, die Mengen mit − / + anpassen (0 = diesmal weggelassen) und *Eintragen*. Das
+rechnet die App selbst, ohne KI. Mit *Diese Mengen fürs nächste Mal merken* werden die angepassten
+Mengen die neuen gewohnten Mengen. Eine schon eingetragene Mahlzeit lässt sich in ihren Details
+*Als eigenes Gericht speichern* – die Bestandteile der KI-Schätzung stehen dann schon zum Nachschlagen
+bereit. Jeder Benutzer hat seine eigenen Gerichte.
 
 ## Barcode und gemeinsames Essen
 
@@ -380,6 +453,8 @@ sudo systemctl start kalorien
 - Zur Schätzung wird das Foto mit der Beschreibung an die Anthropic-API geschickt.
   Gespeichert wird alles nur auf deinem Pi.
 - Beim Barcode wird nur die Nummer an Open Food Facts geschickt, nicht das Foto.
+- Bei „Meine Gerichte“ geht nur der eingetippte Zutaten-Text an die Anthropic-API, und nur, wenn
+  du *Nährwerte von der KI holen* antippst.
 - „Gemeinsam gegessen“ legt einen Eintrag im Tagebuch des anderen Benutzers an. Sonst sieht
   jeder nur seine eigenen Einträge; die App zeigt die Namen der anderen Benutzer für die Auswahl.
 - Passwörter werden nur als sicherer Hash (scrypt) gespeichert. Nach 5 falschen
@@ -414,7 +489,10 @@ Dann `http://localhost:8000` öffnen. Ohne `KALORIEN_FAKE_AI` wird ein API-Schl�
 
 ```
 app/main.py      Web-Server (FastAPI): Login, Mahlzeiten, Statistik, Export
-app/ai.py        Kalorienschätzung und Wochenbericht mit Claude (Prompts + strukturierte Antworten)
+app/ai.py        Kalorienschätzung, Zutaten-Nährwerte und Wochenbericht mit Claude (Prompts + strukturierte Antworten)
+app/recipes.py   Meine Gerichte: Zutaten prüfen, Mengen und Nährwerte ausrechnen
+app/products.py  Barcode lesen, Nährwerte bei Open Food Facts nachschlagen
+app/push.py      Mitteilungen aufs Handy (Web Push)
 app/energy.py    Verbrauch, Kalorienbilanz und geschätzte Gewichtsveränderung
 app/health.py    Aktivitätsdaten speichern, Daten vom Health-Kurzbefehl einlesen
 app/reports.py   Wochenberichte erstellen (auch automatisch montags)

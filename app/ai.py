@@ -2,6 +2,7 @@
 
 import base64
 import json
+import re
 from datetime import datetime
 
 import anthropic
@@ -62,6 +63,8 @@ die Herstellerangaben.
 - kcal_total ist dein bester Einzelwert und entspricht ungefähr der Summe der Bestandteile. \
 kcal_min und kcal_max geben eine realistische Spanne an – je unsicherer Menge oder Zubereitung, \
 desto breiter.
+- fiber_g: Ballaststoffe in Gramm. sugar_g: Zucker in Gramm wie auf Nährwerttabellen („davon \
+Zucker“: alle Zuckerarten, auch aus Obst und Milch); er ist ein Teil von carbs_g.
 - confidence: „hoch“ bei klar erkennbaren Standardportionen oder Verpackungen, „mittel“ im \
 Normalfall, „niedrig“ wenn Menge oder Zutaten schwer zu erkennen sind.
 - notes: ein bis zwei kurze Sätze zu deinen Annahmen oder Unsicherheiten (z. B. angenommene \
@@ -96,6 +99,8 @@ RESULT_SCHEMA = {
         "protein_g": {"type": "number"},
         "carbs_g": {"type": "number"},
         "fat_g": {"type": "number"},
+        "fiber_g": {"type": "number"},
+        "sugar_g": {"type": "number"},
         "confidence": {"type": "string", "enum": ["niedrig", "mittel", "hoch"]},
         "notes": {"type": "string"},
     },
@@ -109,6 +114,8 @@ RESULT_SCHEMA = {
         "protein_g",
         "carbs_g",
         "fat_g",
+        "fiber_g",
+        "sugar_g",
         "confidence",
         "notes",
     ],
@@ -314,6 +321,80 @@ def _request(model: str, effort: str, system: str, content: list[dict], schema: 
     return result
 
 
+# ---------------------------------------------------------------- Zutaten für „Meine Gerichte“
+
+INGREDIENTS_SYSTEM_PROMPT = """\
+Du ergänzt für ein privates Ernährungstagebuch die Nährwerte von Zutaten eines selbst gemachten \
+Gerichts. Der Nutzer schreibt die Zutaten meist eine pro Zeile, oft mit Menge (z. B. „60 g \
+Haferflocken“, „1 Banane“, „ein Schuss Milch“, „Skyr“).
+
+So gehst du vor:
+- Gib für jede Zutat genau einen Eintrag zurück, in derselben Reihenfolge. Fasse nichts zusammen \
+und ergänze keine Zutaten, die der Nutzer nicht genannt hat. Ist etwas nicht essbar, lass es weg.
+- name: kurz auf Deutsch, so wie der Nutzer die Zutat nennt (Marke behalten), ohne Menge.
+- amount und unit: die Menge in Gramm (g), bei Getränken und flüssigen Zutaten wie Milch in \
+Millilitern (ml). Rechne Stück-, Löffel- oder Tassenangaben in eine übliche Menge um (z. B. \
+1 mittelgroße Banane ohne Schale ≈ 120 g, 1 EL Öl ≈ 10 g, 1 Schuss Milch ≈ 30 ml). Fehlt die \
+Menge, nimm eine übliche Menge für eine Portion.
+- kcal_100, protein_100, carbs_100, fat_100, fiber_100 (Ballaststoffe), sugar_100 (Zucker, Teil \
+der Kohlenhydrate): Nährwerte pro 100 g bzw. 100 ml in dem Zustand, in \
+dem man die Zutat abwiegt (Nudeln und Reis meist trocken, außer der Nutzer schreibt „gekocht“). \
+Verwende übliche Werte (z. B. Bundeslebensmittelschlüssel), bei Marken die Herstellerangaben.
+- note: leer, oder ganz kurz deine Annahme, wenn du eine Menge umgerechnet oder geraten hast \
+(z. B. „1 Banane ≈ 120 g“).\
+"""
+
+INGREDIENTS_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "items": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "amount": {"type": "number", "description": "Menge in g bzw. ml"},
+                    "unit": {"type": "string", "enum": ["g", "ml"]},
+                    "kcal_100": {"type": "number"},
+                    "protein_100": {"type": "number"},
+                    "carbs_100": {"type": "number"},
+                    "fat_100": {"type": "number"},
+                    "fiber_100": {"type": "number"},
+                    "sugar_100": {"type": "number"},
+                    "note": {"type": "string"},
+                },
+                "required": [
+                    "name", "amount", "unit", "kcal_100", "protein_100", "carbs_100", "fat_100",
+                    "fiber_100", "sugar_100", "note",
+                ],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["items"],
+    "additionalProperties": False,
+}
+
+
+def ingredients(text: str, model: str) -> dict:
+    """Nährwerte pro 100 g/ml und Mengen für eingetippte Zutaten: {'items': [...], 'model', 'usage'}.
+
+    Eine einfache Nachschlage-Aufgabe, daher mit geringer Gründlichkeit (schneller und günstiger)."""
+    if config.FAKE_AI:
+        return _fake_ingredients(text, model)
+    result = _request(
+        model,
+        "low",
+        INGREDIENTS_SYSTEM_PROMPT,
+        [{"type": "text", "text": f"Zutaten:\n{text}"}],
+        INGREDIENTS_SCHEMA,
+        "Die KI hat das Nachschlagen der Zutaten abgelehnt.",
+    )
+    if not isinstance(result.get("items"), list):
+        raise AIError("Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.", usage=result.get("usage"))
+    return result
+
+
 # ---------------------------------------------------------------- Wochenbericht
 
 REPORT_SYSTEM_PROMPT = """\
@@ -325,7 +406,11 @@ So gehst du vor:
 - Beurteile, wie gesund die Woche war: Gemüse und Obst (Ziel: 5 Portionen am Tag), Ballaststoffe \
 und Vollkorn, Eiweißversorgung (etwa 0,8 g pro kg Körpergewicht, bei viel Sport mehr), Zucker und \
 Süßgetränke, gesättigte Fette, stark verarbeitete Lebensmittel, Wurst und rotes Fleisch, Alkohol, \
-Salz, Regelmäßigkeit der Mahlzeiten. Orientiere dich an den Empfehlungen der DGE.
+Salz, Regelmäßigkeit der Mahlzeiten. Orientiere dich an den Empfehlungen der DGE (z. B. \
+mindestens 30 g Ballaststoffe am Tag). Die Ballaststoff- und Zuckerwerte sind mitgeschätzt; Zucker \
+ist der Gesamtzucker inklusive Obst und Milch, nicht nur zugesetzter Zucker – bewerte ihn deshalb \
+zusammen mit den Gerichten. Fehlen die Werte bei einem Tag oder einer Mahlzeit, wurden sie nicht \
+geschätzt.
 - Beziehe dich auf konkrete Gerichte und Tage aus dem Tagebuch, statt allgemeine Ratschläge zu geben.
 - score: Gesamtnote von 1 (sehr ungesund) bis 10 (sehr gesund). Sei ehrlich, aber freundlich und \
 motivierend.
@@ -336,7 +421,9 @@ konkreten, alltagstauglichen Tipp (z. B. ein Austausch-Vorschlag).
 - weight_comment: Erkläre in 1–3 Sätzen, was die Energiebilanz für das Gewicht bedeutet. Verwende \
 dafür ausschließlich die mitgelieferten berechneten Zahlen und erfinde keine eigenen. Nenne die \
 Unsicherheit (Schätzungen, nicht eingetragene Mahlzeiten). Gibt es gemessene Gewichte, vergleiche \
-sie mit der Schätzung; kurzfristige Schwankungen von 1–2 kg sind oft nur Wasser.
+sie mit der Schätzung; kurzfristige Schwankungen von 1–2 kg sind oft nur Wasser. \
+Körperfettwerte einer Waage sind sehr ungenau – erwähne sie höchstens als groben Trend über mehrere \
+Messungen.
 - Tage ohne oder mit sehr wenigen Einträgen sind vermutlich nicht vollständig erfasst – werte sie \
 nicht als Fasten oder Hungern, sondern weise höchstens freundlich darauf hin.
 - Keine medizinischen Diagnosen. Bei auffälligen Mustern (z. B. sehr wenig Essen über viele Tage) \
@@ -422,6 +509,45 @@ def _fake_report(model: str) -> dict:
     }
 
 
+_FAKE_FOODS = {  # Testmodus: feste Werte pro 100 g/ml (kcal, Eiweiß, Kohlenhydrate, Fett)
+    "hafer": (372, 13.5, 58.7, 7.0, 10.0, 0.7),
+    "skyr": (63, 11.0, 4.0, 0.2, 0.0, 4.0),
+    "banane": (93, 1.1, 20.0, 0.2, 2.0, 17.0),
+    "milch": (64, 3.4, 4.8, 3.5, 0.0, 4.8),
+    "beere": (45, 1.0, 8.0, 0.5, 4.0, 7.0),
+}
+
+
+def _fake_ingredients(text: str, model: str) -> dict:
+    items = []
+    for line in text.splitlines():
+        line = line.strip(" -•\t")
+        if not line:
+            continue
+        match = re.search(r"(\d+(?:[.,]\d+)?)\s*(g|ml)\b", line)
+        amount = float(match.group(1).replace(",", ".")) if match else 100.0
+        name = (line.replace(match.group(0), "") if match else line).strip(" ,") or "Zutat"
+        kcal, protein, carbs, fat, fiber, sugar = next(
+            (values for key, values in _FAKE_FOODS.items() if key in name.lower()), (150, 5.0, 20.0, 5.0, 2.0, 3.0)
+        )
+        unit = "ml" if (match and match.group(2) == "ml") or "milch" in name.lower() else "g"
+        items.append(
+            {
+                "name": name,
+                "amount": amount,
+                "unit": unit,
+                "kcal_100": kcal,
+                "protein_100": protein,
+                "carbs_100": carbs,
+                "fat_100": fat,
+                "fiber_100": fiber,
+                "sugar_100": sugar,
+                "note": "" if match else "Testmodus: Menge angenommen",
+            }
+        )
+    return {"items": items, "model": model, "usage": _fake_usage(model, 900, 400)}
+
+
 def _fake_estimate(description: str | None, model: str) -> dict:
     return {
         "is_food": True,
@@ -437,6 +563,8 @@ def _fake_estimate(description: str | None, model: str) -> dict:
         "protein_g": 19.5,
         "carbs_g": 88.0,
         "fat_g": 9.5,
+        "fiber_g": 6.5,
+        "sugar_g": 14.0,
         "confidence": "mittel",
         "notes": "Testmodus (KALORIEN_FAKE_AI=1): feste Beispielwerte, keine echte Schätzung.",
         "model": model,

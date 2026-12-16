@@ -38,11 +38,14 @@ CREATE TABLE IF NOT EXISTS meals (
     protein_g   REAL,
     carbs_g     REAL,
     fat_g       REAL,
+    fiber_g     REAL,                       -- Ballaststoffe
+    sugar_g     REAL,                       -- Zucker („davon Zucker“, Teil der Kohlenhydrate)
     confidence  TEXT,
     items_json  TEXT,
     ai_notes    TEXT,
     ai_model    TEXT,
     ai_cost_usd REAL,                       -- ungefähre KI-Kosten dieser Mahlzeit (alle Schätzungen)
+    recipe_id   INTEGER REFERENCES recipes(id) ON DELETE SET NULL,  -- aus „Meine Gerichte“ eingetragen
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at  TEXT
 );
@@ -63,6 +66,8 @@ CREATE TABLE IF NOT EXISTS health_days (
     resting_kcal INTEGER,                   -- Ruheenergie laut Health (nur genutzt, wenn Körperdaten fehlen)
     steps        INTEGER,
     weight_kg    REAL,
+    body_fat_pct REAL,                      -- Körperfett in % (Waage, Bioimpedanz – ungenau)
+    lean_mass_kg REAL,                      -- Magermasse (fettfreie Masse) in kg
     source       TEXT,                      -- app | kurzbefehl
     updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
     PRIMARY KEY (user_id, day)
@@ -112,6 +117,18 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     last_error TEXT
 );
 
+-- „Meine Gerichte“: eigene Gerichte aus Zutaten mit Standardmengen und Nährwerten pro 100 g/ml
+CREATE TABLE IF NOT EXISTS recipes (
+    id               INTEGER PRIMARY KEY,
+    user_id          INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name             TEXT NOT NULL,
+    ingredients_json TEXT NOT NULL,         -- [{name, amount, unit, kcal_100, protein_100, carbs_100, fat_100, source, code, note}]
+    times_used       INTEGER NOT NULL DEFAULT 0,
+    last_used_at     TEXT,                  -- Ortszeit
+    created_at       TEXT NOT NULL,         -- Ortszeit
+    updated_at       TEXT
+);
+
 -- Zwischenspeicher für Open Food Facts (data_json NULL = Barcode unbekannt)
 CREATE TABLE IF NOT EXISTS products (
     code       TEXT PRIMARY KEY,
@@ -132,13 +149,28 @@ ADDED_USER_COLUMNS = {
 
 
 ADDED_MEAL_COLUMNS = {
+    "fiber_g": "REAL",
+    "sugar_g": "REAL",
     "ai_cost_usd": "REAL",
+    "recipe_id": "INTEGER REFERENCES recipes(id) ON DELETE SET NULL",
+}
+
+
+ADDED_HEALTH_COLUMNS = {
+    "body_fat_pct": "REAL",
+    "lean_mass_kg": "REAL",
 }
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
-    for table, columns in (("users", ADDED_USER_COLUMNS), ("meals", ADDED_MEAL_COLUMNS)):
+    for table, columns in (
+        ("users", ADDED_USER_COLUMNS),
+        ("meals", ADDED_MEAL_COLUMNS),
+        ("health_days", ADDED_HEALTH_COLUMNS),
+    ):
         existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        if not existing:
+            continue  # Tabelle gibt es noch nicht – legt das Schema gleich vollständig an
         for name, declaration in columns.items():
             if name not in existing:
                 conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")

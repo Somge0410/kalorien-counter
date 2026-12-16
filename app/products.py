@@ -103,6 +103,8 @@ def parse(code: str, raw: dict) -> dict | None:
         "protein_100": _number(n.get("proteins_100g")),
         "carbs_100": _number(n.get("carbohydrates_100g")),
         "fat_100": _number(n.get("fat_100g")),
+        "fiber_100": _number(n.get("fiber_100g")),
+        "sugar_100": _number(n.get("sugars_100g")),
         "serving": round(serving) if serving and 1 <= serving <= 3000 else None,
         "package": round(package) if package and 1 <= package <= 10000 else None,
         # „400 g ℮“: das ℮ (Füllmengen-Zeichen) kommt oft als „e“ an
@@ -138,7 +140,10 @@ def lookup(conn: sqlite3.Connection, code: str) -> dict:
     if row is not None:
         age = now - datetime.fromisoformat(row["fetched_at"])
         product = json.loads(row["data_json"]) if row["data_json"] else None
-        if age < (KEEP_FOUND if product else KEEP_MISSING):
+        fresh = age < (KEEP_FOUND if product else KEEP_MISSING)
+        if product is not None and "fiber_100" not in product:
+            fresh = False  # aus einer älteren Version ohne Ballaststoffe/Zucker: neu holen
+        if fresh:
             if product is None:
                 raise NotFound(code)
             return product
@@ -173,6 +178,8 @@ def portion(product: dict, amount: float) -> dict:
         "protein_g": scaled("protein_100"),
         "carbs_g": scaled("carbs_100"),
         "fat_g": scaled("fat_100"),
+        "fiber_g": scaled("fiber_100"),
+        "sugar_g": scaled("sugar_100"),
     }
 
 

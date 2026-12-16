@@ -173,7 +173,8 @@ def summarize(
         r["day"]: r
         for r in conn.execute(
             """SELECT substr(eaten_at, 1, 10) AS day, COUNT(*) AS meals, SUM(kcal) AS kcal,
-                      SUM(protein_g) AS protein, SUM(carbs_g) AS carbs, SUM(fat_g) AS fat
+                      SUM(protein_g) AS protein, SUM(carbs_g) AS carbs, SUM(fat_g) AS fat,
+                      SUM(fiber_g) AS fiber, SUM(sugar_g) AS sugar
                FROM meals
                WHERE user_id = ? AND eaten_at >= ? AND eaten_at < ? AND kcal IS NOT NULL
                GROUP BY day""",
@@ -252,6 +253,9 @@ def summarize(
                 "protein_g": round(m["protein"] or 0) if m else 0,
                 "carbs_g": round(m["carbs"] or 0) if m else 0,
                 "fat_g": round(m["fat"] or 0) if m else 0,
+                # None: an dem Tag hat keine Mahlzeit einen Wert (vor der Ballaststoff-/Zucker-Schätzung)
+                "fiber_g": round(m["fiber"]) if m and m["fiber"] is not None else None,
+                "sugar_g": round(m["sugar"]) if m and m["sugar"] is not None else None,
                 "resting_kcal": resting,
                 "resting_day_kcal": resting_day,
                 "resting_source": resting_source,
@@ -262,6 +266,8 @@ def summarize(
                 "balance": intake - expenditure if (m and expenditure is not None) else None,
                 "steps": h["steps"] if h else None,
                 "weight_kg": h["weight_kg"] if h else None,
+                "body_fat_pct": h["body_fat_pct"] if h else None,
+                "lean_mass_kg": h["lean_mass_kg"] if h else None,
                 "health_source": h["source"] if h else None,
             }
         )
@@ -296,6 +302,8 @@ def summarize(
         "avg_protein_g": avg_of("protein_g", counted),
         "avg_carbs_g": avg_of("carbs_g", counted),
         "avg_fat_g": avg_of("fat_g", counted),
+        "avg_fiber_g": avg_of("fiber_g", counted),
+        "avg_sugar_g": avg_of("sugar_g", counted),
         "avg_expenditure": avg_of("expenditure", counted),
         "avg_active_kcal": avg_of("active_kcal", measured_active),
         "avg_steps": avg_of("steps", [d for d in past if d["steps"]]),
