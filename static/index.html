@@ -27,6 +27,7 @@
 
   <nav class="tabs" role="tablist">
     <button type="button" role="tab" data-view="day" aria-selected="true">Tag</button>
+    <button type="button" role="tab" data-view="week" aria-selected="false">Woche<i class="tab-dot" id="week-dot" hidden></i></button>
     <button type="button" role="tab" data-view="history" aria-selected="false">Verlauf</button>
   </nav>
 
@@ -34,11 +35,16 @@
     <section id="view-day">
       <div class="daynav">
         <button id="prev-day" class="icon-btn" type="button" aria-label="Vorheriger Tag">‹</button>
-        <button id="day-label" class="day-label" type="button" title="Zu heute springen"></button>
+        <label class="day-pick" title="Datum wählen">
+          <span id="day-label" class="day-label"></span>
+          <input type="date" id="day-input" aria-label="Datum wählen">
+        </label>
         <button id="next-day" class="icon-btn" type="button" aria-label="Nächster Tag">›</button>
       </div>
+      <div class="today-link"><button type="button" class="link-btn" id="to-today" hidden>Zurück zu heute</button></div>
 
       <div class="card summary" id="summary"></div>
+      <div class="card activity" id="activity" hidden></div>
 
       <ul class="meal-list" id="meal-list"></ul>
       <div class="empty" id="empty-day" hidden>
@@ -47,11 +53,27 @@
       </div>
     </section>
 
+    <section id="view-week" hidden>
+      <div class="daynav">
+        <button id="prev-week" class="icon-btn" type="button" aria-label="Vorherige Woche">‹</button>
+        <button id="week-label" class="day-label" type="button" title="Zur aktuellen Woche"></button>
+        <button id="next-week" class="icon-btn" type="button" aria-label="Nächste Woche">›</button>
+      </div>
+      <div class="card" id="week-stats"></div>
+      <div id="week-report"></div>
+      <div class="busy-inline" id="week-busy" hidden>
+        <div class="spinner"></div>
+        <p>Die KI schreibt deinen Wochenbericht …</p>
+        <p class="muted small">Das dauert meist 20–60 Sekunden.</p>
+      </div>
+    </section>
+
     <section id="view-history" hidden>
       <div class="card">
         <h2 class="card-title">Letzte 30 Tage</h2>
         <div id="chart" class="chart"></div>
         <div id="history-stats" class="stat-row"></div>
+        <p class="hint" id="history-energy"></p>
       </div>
       <ul class="history-list" id="history-list"></ul>
     </section>
@@ -118,6 +140,32 @@
     </div>
   </dialog>
 
+  <!-- Aktivität & Gewicht eines Tages -->
+  <dialog id="dlg-health" class="sheet">
+    <form id="form-health" novalidate>
+      <h2 tabindex="-1" autofocus>Aktivität &amp; Gewicht</h2>
+      <p class="muted" id="health-day"></p>
+      <label class="field">
+        <span>Aktive Energie (kcal) <em>– Health: „Aktive Energie“</em></span>
+        <input type="number" id="health-active" min="0" max="10000" inputmode="numeric" placeholder="z. B. 450">
+      </label>
+      <label class="field">
+        <span>Schritte</span>
+        <input type="number" id="health-steps" min="0" max="200000" inputmode="numeric" placeholder="z. B. 8000">
+      </label>
+      <label class="field">
+        <span>Gewicht (kg) <em>(optional)</em></span>
+        <input type="number" id="health-weight" min="20" max="400" step="0.1" inputmode="decimal" placeholder="z. B. 72,5">
+      </label>
+      <p class="hint" id="health-source"></p>
+      <p class="hint">Leere Felder werden gelöscht. Ohne Aktivitätswert rechnet die App mit einem leicht aktiven Tag.</p>
+      <div class="actions">
+        <button type="button" class="btn secondary" data-close>Abbrechen</button>
+        <button type="submit" class="btn primary">Speichern</button>
+      </div>
+    </form>
+  </dialog>
+
   <!-- Einstellungen -->
   <dialog id="dlg-settings" class="sheet">
     <h2 tabindex="-1" autofocus>Einstellungen</h2>
@@ -134,6 +182,47 @@
       </label>
       <button type="submit" class="btn primary">Speichern</button>
     </form>
+
+    <form id="form-body" class="block">
+      <h3 class="block-title">Körperdaten</h3>
+      <p class="hint">Damit schätzt die App deinen Kalorienverbrauch und wie sich dein Gewicht entwickelt.</p>
+      <div class="edit-grid">
+        <label class="field"><span>Geschlecht</span>
+          <select id="body-sex">
+            <option value="">keine Angabe</option>
+            <option value="w">weiblich</option>
+            <option value="m">männlich</option>
+          </select>
+        </label>
+        <label class="field"><span>Geburtsjahr</span>
+          <input type="number" id="body-year" min="1900" max="2030" inputmode="numeric" placeholder="z. B. 1990">
+        </label>
+        <label class="field"><span>Größe (cm)</span>
+          <input type="number" id="body-height" min="100" max="250" inputmode="numeric" placeholder="z. B. 175">
+        </label>
+        <label class="field"><span>Gewicht (kg)</span>
+          <input type="number" id="body-weight" min="25" max="400" step="0.1" inputmode="decimal" placeholder="z. B. 72,5">
+        </label>
+      </div>
+      <div class="stack"><button type="submit" class="btn secondary">Körperdaten speichern</button></div>
+    </form>
+
+    <div class="block" id="health-connect">
+      <h3 class="block-title">Apple Health verbinden</h3>
+      <p class="hint">Ein Kurzbefehl auf dem iPhone schickt täglich aktive Energie, Schritte und Gewicht an die App.
+        Dafür braucht er einen persönlichen Schlüssel.</p>
+      <p class="hint" id="token-state"></p>
+      <div class="token-box" id="token-box" hidden>
+        <p class="hint"><b>Dein Schlüssel</b> – wird nur jetzt angezeigt. Im Kurzbefehl als Header
+          <code>Authorization</code> eintragen:</p>
+        <code class="token" id="token-value"></code>
+        <button type="button" class="btn secondary small" id="token-copy">Kopieren</button>
+        <p class="hint">Adresse für den Kurzbefehl (<code>POST</code>):</p>
+        <code class="token" id="token-url"></code>
+        <button type="button" class="btn secondary small" id="token-url-copy">Kopieren</button>
+      </div>
+      <div class="stack"><button type="button" class="btn secondary" id="token-new">Schlüssel erstellen</button></div>
+    </div>
 
     <form id="form-ai" class="block">
       <h3 class="block-title">KI-Schätzung</h3>

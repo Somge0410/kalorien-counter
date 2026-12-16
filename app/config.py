@@ -36,6 +36,9 @@ EFFORT = os.environ.get("KALORIEN_EFFORT", "medium").strip()
 # Nur für Tests: liefert feste Fantasiewerte statt die KI zu fragen (kostet nichts).
 FAKE_AI = os.environ.get("KALORIEN_FAKE_AI") == "1"
 
+# Wochenberichte montags automatisch erstellen (0 = nur auf Knopfdruck in der App)
+AUTO_REPORTS = os.environ.get("KALORIEN_AUTO_REPORTS", "1") != "0"
+
 # Auf 1 setzen, wenn die Seite ausschließlich über HTTPS erreichbar ist (z. B. via Tailscale).
 HTTPS_ONLY = os.environ.get("KALORIEN_HTTPS_ONLY") == "1"
 

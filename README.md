@@ -8,6 +8,10 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 🔢 Schätzung mit Kalorien, Spanne, Eiweiß/Kohlenhydraten/Fett und den einzelnen Bestandteilen
 - ✏️ Werte korrigieren oder mit einem Hinweis neu schätzen lassen
 - 📅 Tagesansicht mit Kalorienziel, Verlauf der letzten 30 Tage, CSV-Export für Excel
+- 🗓️ Essen für jeden Tag eintragen – auch nachträglich oder im Voraus (geplante Mahlzeiten)
+- 🔥 Kalorienverbrauch und -bilanz pro Tag, Aktivität aus Apple Health per Kurzbefehl (oder von Hand)
+- 📊 Wöchentlicher KI-Bericht: Wie gesund war die Woche, was reduzieren, was fehlte – plus
+  geschätzte Gewichtsveränderung
 - 👥 Mehrere Benutzer mit eigenem Login – jeder sieht nur seine eigenen Einträge
 - 📱 Läuft im Handy-Browser und lässt sich wie eine App auf den Homescreen legen
 
@@ -19,7 +23,8 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - Einen **Anthropic API-Schlüssel** mit etwas Guthaben – siehe [KI einrichten](#ki-einrichten-schlüssel-guthaben-limit)
 
 **Kosten (Schätzung):** Mit dem Standardmodell `claude-opus-5-5` etwa 3–6 Cent pro Foto.
-Bei 2 Personen und 4 Mahlzeiten am Tag also grob 7–15 € im Monat. Günstiger geht es mit
+Bei 2 Personen und 4 Mahlzeiten am Tag also grob 7–15 € im Monat. Ein Wochenbericht kostet mit
+Opus etwa 5–15 Cent, also unter 1 € im Monat für beide. Günstiger geht es mit
 Claude Sonnet 5.5 (etwa halber Preis) oder Claude Haiku 5.5 (ca. 0,1 Cent, aber ungenauer) –
 umstellbar direkt in der App unter Einstellungen → *KI-Schätzung*.
 
@@ -130,6 +135,86 @@ Auf dem Pi im Ordner `~/kalorien`:
 Kalorienziel, Anzeigename und Passwort kann jeder auch selbst in der App ändern
 (Kreis mit Anfangsbuchstaben oben rechts).
 
+## Verbrauch, Aktivität und Gewicht
+
+Unter Einstellungen → *Körperdaten* Geschlecht, Geburtsjahr, Größe und Gewicht eintragen. Dann
+zeigt die Tagesansicht unter dem Kalorienring den geschätzten **Verbrauch** und die **Bilanz**
+(gegessen minus verbraucht; negativ heißt: Defizit).
+
+So wird gerechnet:
+
+- **Grundumsatz** nach der Mifflin-St-Jeor-Formel aus den Körperdaten (mit dem jeweils zuletzt
+  gemessenen Gewicht)
+- **Aktivität**: die „Aktive Energie“ aus Apple Health. Fehlt sie, rechnet die App mit einem leicht
+  aktiven Tag (30 % des Grundumsatzes) und schreibt „geschätzt“ dazu.
+- **Verdauung**: 10 % der gegessenen Kalorien
+- **Gewicht**: 7.700 kcal Überschuss oder Defizit ≈ 1 kg. Tage, an denen offensichtlich nicht
+  alles eingetragen wurde (weniger als 40 % des Verbrauchs), zählen nicht mit.
+
+Das sind Schätzungen. Kurzfristig schwankt das Gewicht durch Wasser leicht um 1–2 kg. Eine
+Waage zeigt deshalb nicht jeden Tag dasselbe wie die Rechnung, über Wochen sollte es aber passen.
+
+Aktivität, Schritte und Gewicht lassen sich pro Tag von Hand eintragen („Aktivität eintragen“
+in der Tagesansicht) – oder automatisch vom iPhone holen:
+
+### Apple Health verbinden (iPhone-Kurzbefehl)
+
+Der Kurzbefehl liest heutige aktive Energie, Schritte und Gewicht aus Health und schickt sie an
+die App. Einmal einrichten, dann läuft er jeden Abend von selbst.
+
+**1. Schlüssel holen:** In der App unter Einstellungen → *Apple Health verbinden* →
+**„Schlüssel erstellen“**. Der Schlüssel (`Bearer kal_…`) und die Adresse werden nur einmal
+angezeigt – am besten direkt auf dem iPhone machen und mit „Kopieren“ übernehmen. Öffne die App
+dafür über die Tailscale-Adresse (`https://…ts.net`), dann zeigt sie gleich die richtige Adresse.
+
+**2. Kurzbefehl bauen:** App *Kurzbefehle* → **+** → Name z. B. „Health an Kalorien“. Dann diese
+Aktionen hinzufügen (über die Suche unten, z. B. „Health“ eintippen):
+
+1. **Health-Beispiele suchen** (engl. *Find Health Samples*): Typ **Aktive Energie**,
+   Filter **Startdatum ist heute**, **Gruppieren nach: Tag**.
+2. **Statistik berechnen** (*Calculate Statistics*): **Summe** von „Health-Beispiele“.
+3. Noch einmal **Health-Beispiele suchen**: Typ **Schritte**, **Startdatum ist heute**,
+   **Gruppieren nach: Tag**.
+4. **Statistik berechnen**: **Summe**.
+5. Noch einmal **Health-Beispiele suchen**: Typ **Gewicht**, **Startdatum ist heute**.
+6. **Statistik berechnen**: **Durchschnitt**.
+7. **Inhalte von URL abrufen** (*Get Contents of URL*):
+   - URL: die Adresse aus der App, z. B. `https://pi5.tailXXXX.ts.net/api/health/import`
+   - Aufklappen → **Methode: POST**
+   - **Header** hinzufügen: Schlüssel `Authorization`, Wert: der kopierte `Bearer kal_…`
+   - **Hauptteil der Anforderung: JSON**, drei Felder vom Typ **Zahl**:
+     `active_kcal` = Ergebnis aus Schritt 2, `steps` = Ergebnis aus Schritt 4,
+     `weight_kg` = Ergebnis aus Schritt 6 (jeweils über „Variable auswählen“)
+8. Optional **Ergebnis anzeigen** – dann meldet die App z. B.
+   „Gespeichert für 16.12.: 520 kcal aktiv, 8.432 Schritte“.
+
+Einmal mit ▶︎ testen. Beim ersten Mal fragt das iPhone, ob der Kurzbefehl Health lesen darf – erlauben.
+
+**3. Automatisch jeden Abend:** *Kurzbefehle* → *Automation* → **+** → **Tageszeit**, z. B.
+22:30, täglich → **Sofort ausführen** → den Kurzbefehl auswählen.
+
+Gut zu wissen:
+
+- Tailscale muss auf dem iPhone verbunden sein, sonst erreicht der Kurzbefehl den Pi nicht.
+- Ist das iPhone im Moment der Automation gesperrt, gibt iOS die Health-Daten manchmal nicht
+  heraus. Dann kommen leere Werte an, und die App ignoriert sie (es wird nichts überschrieben).
+  Den Kurzbefehl einfach später von Hand starten – jeder Lauf ersetzt die Werte von heute.
+- Für die Frau: eigener Schlüssel aus ihrem Login, eigener Kurzbefehl auf ihrem iPhone.
+- Auf Android gibt es keinen solchen Kurzbefehl – dort die Werte von Hand eintragen.
+
+## Wochenbericht
+
+Im Tab **Woche** gibt es die Zahlen der Woche (Durchschnitt, Verbrauch, Schritte, geschätzte und
+gemessene Gewichtsveränderung) und den Bericht der KI: Note von 1 bis 10, was gut lief, wovon es
+zu viel gab, was gefehlt hat und Vorsätze für die nächste Woche.
+
+- Der Bericht für die Vorwoche entsteht **montags ab 6 Uhr automatisch**, wenn an mindestens
+  3 Tagen etwas eingetragen ist. Ein Punkt am Tab „Woche“ zeigt einen neuen Bericht an.
+- Mit „Bericht erstellen“ geht es jederzeit von Hand, auch als Zwischenstand für die laufende
+  Woche. „Neu erstellen“ berücksichtigt nachgetragene Mahlzeiten.
+- Es gilt dasselbe KI-Modell wie für die Fotos (Einstellungen → *KI-Schätzung*).
+- Wer keine automatischen Berichte will: `KALORIEN_AUTO_REPORTS=0` in die `.env`.
+
 ## Einstellungen
 
 Die Datei `~/kalorien/.env` auf dem Pi (nach Änderungen: `sudo systemctl restart kalorien`):
@@ -140,6 +225,7 @@ Die Datei `~/kalorien/.env` auf dem Pi (nach Änderungen: `sudo systemctl restar
 | `KALORIEN_MODEL` | Start-Modell: `claude-opus-5-5` (Standard), `claude-sonnet-5-5` oder `claude-haiku-5-5` |
 | `KALORIEN_EFFORT` | Start-Gründlichkeit: `low`, `medium` (Standard), `high` |
 | `KALORIEN_HTTPS_ONLY` | `1`, wenn die App nur über HTTPS (z. B. Tailscale) aufgerufen wird |
+| `KALORIEN_AUTO_REPORTS` | `0` = Wochenberichte nur auf Knopfdruck (Standard `1`: montags automatisch) |
 
 Modell und Gründlichkeit lassen sich bequemer in der App unter Einstellungen → *KI-Schätzung*
 umstellen. Die Auswahl dort gilt für alle Benutzer und hat Vorrang vor der `.env`.
@@ -192,6 +278,9 @@ sudo systemctl start kalorien
 | Schätzung schlägt fehl | Die Fehlermeldung in der App lesen; Logs: `journalctl -u kalorien -n 50` |
 | „API-Schlüssel ungültig“ / „Kein Guthaben“ | Schlüssel in `.env` bzw. Guthaben in der Anthropic Console prüfen |
 | Login klappt nicht trotz richtigem Passwort | `KALORIEN_HTTPS_ONLY=1` gesetzt, aber über `http://` geöffnet? Auf `0` setzen. |
+| Kurzbefehl: „Schlüssel ungültig“ | In der App einen neuen Schlüssel erstellen und im Kurzbefehl ersetzen |
+| Kurzbefehl: „Keine verwertbaren Werte“ | Im JSON-Teil die Felder als **Zahl** anlegen und die Statistik-Ergebnisse einsetzen; heute schon Daten in Health? |
+| Kurzbefehl: Server nicht erreichbar | Tailscale auf dem iPhone verbinden; Adresse mit `https://…ts.net` prüfen |
 | iPhone-Fotos (HEIC) werden abgelehnt | Passiert selten, da Safari beim Hochladen in JPG umwandelt. Sonst: `.venv/bin/pip install pillow-heif` und Dienst neu starten |
 
 ## Auf dem Windows-PC ausprobieren
@@ -210,7 +299,10 @@ Dann `http://localhost:8000` öffnen. Ohne `KALORIEN_FAKE_AI` wird ein API-Schl�
 
 ```
 app/main.py      Web-Server (FastAPI): Login, Mahlzeiten, Statistik, Export
-app/ai.py        Kalorienschätzung mit Claude (Prompt + strukturierte Antwort)
+app/ai.py        Kalorienschätzung und Wochenbericht mit Claude (Prompts + strukturierte Antworten)
+app/energy.py    Verbrauch, Kalorienbilanz und geschätzte Gewichtsveränderung
+app/health.py    Aktivitätsdaten speichern, Daten vom Health-Kurzbefehl einlesen
+app/reports.py   Wochenberichte erstellen (auch automatisch montags)
 app/images.py    Fotos drehen, verkleinern, Metadaten entfernen
 app/db.py        SQLite-Datenbank
 app/auth.py      Passwort-Hashing, Schutz vor Passwort-Raten

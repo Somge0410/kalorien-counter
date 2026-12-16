@@ -48,6 +48,15 @@ def session_marker(password_hash: str) -> str:
     return hashlib.sha256(password_hash.encode("utf-8")).hexdigest()[:16]
 
 
+def new_token() -> str:
+    """Zufälliger Schlüssel für den Health-Kurzbefehl."""
+    return "kal_" + secrets.token_urlsafe(24)
+
+
+def token_hash(token: str) -> str:
+    return hashlib.sha256(token.strip().encode("utf-8")).hexdigest()
+
+
 class LoginLimiter:
     """Sperrt eine IP nach zu vielen Fehlversuchen für eine Weile."""
 

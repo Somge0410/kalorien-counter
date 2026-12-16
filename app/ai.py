@@ -34,6 +34,15 @@ def model_label(model_id: str | None) -> str | None:
     return MODELS[model_id][0] if model_id in MODELS else model_id
 
 
+def current_settings(conn) -> dict:
+    """Gewähltes KI-Modell und Gründlichkeit – aus den App-Einstellungen, sonst aus der .env."""
+    stored = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
+    return {
+        "model": stored.get("ai_model") or config.MODEL,
+        "effort": stored.get("ai_effort", config.EFFORT),
+    }
+
+
 SYSTEM_PROMPT = """\
 Du schätzt für ein privates Ernährungstagebuch die Kalorien und Makronährstoffe von Mahlzeiten \
 anhand eines Fotos und/oder einer kurzen Beschreibung.
@@ -166,7 +175,19 @@ def estimate(
         )
     content.append({"type": "text", "text": _prompt_text(description, meal_type, eaten_at, bool(image_jpeg))})
 
-    output_config: dict = {"format": {"type": "json_schema", "schema": RESULT_SCHEMA}}
+    result = _request(
+        model, effort, SYSTEM_PROMPT, content, RESULT_SCHEMA, "Die KI hat die Schätzung für dieses Bild abgelehnt."
+    )
+    try:
+        int(result["kcal_total"])
+    except (ValueError, TypeError, KeyError) as exc:
+        raise AIError("Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.") from exc
+    return result
+
+
+def _request(model: str, effort: str, system: str, content: list[dict], schema: dict, refusal_message: str) -> dict:
+    """Schickt eine Anfrage mit fest vorgegebenem JSON-Format und gibt die Antwort als dict (plus 'model') zurück."""
+    output_config: dict = {"format": {"type": "json_schema", "schema": schema}}
     if effort:
         output_config["effort"] = effort
 
@@ -174,7 +195,7 @@ def estimate(
         response = _get_client().beta.messages.create(
             model=model,
             max_tokens=16000,
-            system=SYSTEM_PROMPT,
+            system=system,
             messages=[{"role": "user", "content": content}],
             output_config=output_config,
             # Falls das Modell die Anfrage ablehnt, springt automatisch ein Ersatzmodell ein.
@@ -210,19 +231,114 @@ def estimate(
         raise AIError("Kein API-Schlüssel eingetragen. Bitte ANTHROPIC_API_KEY in der .env setzen.") from exc
 
     if response.stop_reason == "refusal":
-        raise AIError("Die KI hat die Schätzung für dieses Bild abgelehnt.")
+        raise AIError(refusal_message)
     if response.stop_reason == "max_tokens":
         raise AIError("Die Antwort der KI war unvollständig. Bitte erneut versuchen.")
 
     text = next((block.text for block in response.content if block.type == "text"), None)
     try:
         result = json.loads(text or "")
-        int(result["kcal_total"])
-    except (ValueError, TypeError, KeyError) as exc:
+    except ValueError as exc:
         raise AIError("Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.") from exc
+    if not isinstance(result, dict):
+        raise AIError("Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.")
 
     result["model"] = response.model
     return result
+
+
+# ---------------------------------------------------------------- Wochenbericht
+
+REPORT_SYSTEM_PROMPT = """\
+Du schreibst für ein privates Ernährungstagebuch einen Wochenbericht. Du bekommst alle \
+eingetragenen Mahlzeiten einer Woche (von einer KI aus Fotos geschätzt, also mit Unsicherheit), \
+die Aktivitätsdaten und bereits berechnete Zahlen zur Energiebilanz.
+
+So gehst du vor:
+- Beurteile, wie gesund die Woche war: Gemüse und Obst (Ziel: 5 Portionen am Tag), Ballaststoffe \
+und Vollkorn, Eiweißversorgung (etwa 0,8 g pro kg Körpergewicht, bei viel Sport mehr), Zucker und \
+Süßgetränke, gesättigte Fette, stark verarbeitete Lebensmittel, Wurst und rotes Fleisch, Alkohol, \
+Salz, Regelmäßigkeit der Mahlzeiten. Orientiere dich an den Empfehlungen der DGE.
+- Beziehe dich auf konkrete Gerichte und Tage aus dem Tagebuch, statt allgemeine Ratschläge zu geben.
+- score: Gesamtnote von 1 (sehr ungesund) bis 10 (sehr gesund). Sei ehrlich, aber freundlich und \
+motivierend.
+- reduce: die 1–4 wichtigsten Dinge, von denen zu viel gegessen wurde. increase: die 1–4 \
+wichtigsten Dinge, die gefehlt haben oder zu wenig waren. Jeweils mit kurzer Begründung und einem \
+konkreten, alltagstauglichen Tipp (z. B. ein Austausch-Vorschlag).
+- positives: 1–3 Dinge, die gut liefen. tips: 2–3 konkrete Vorsätze für die nächste Woche.
+- weight_comment: Erkläre in 1–3 Sätzen, was die Energiebilanz für das Gewicht bedeutet. Verwende \
+dafür ausschließlich die mitgelieferten berechneten Zahlen und erfinde keine eigenen. Nenne die \
+Unsicherheit (Schätzungen, nicht eingetragene Mahlzeiten). Gibt es gemessene Gewichte, vergleiche \
+sie mit der Schätzung; kurzfristige Schwankungen von 1–2 kg sind oft nur Wasser.
+- Tage ohne oder mit sehr wenigen Einträgen sind vermutlich nicht vollständig erfasst – werte sie \
+nicht als Fasten oder Hungern, sondern weise höchstens freundlich darauf hin.
+- Keine medizinischen Diagnosen. Bei auffälligen Mustern (z. B. sehr wenig Essen über viele Tage) \
+empfiehl ärztlichen Rat.
+- Sprich den Nutzer mit „du“ an. Alles auf Deutsch, kurz und gut lesbar auf dem Handy: headline \
+ein Satz, summary 2–4 Sätze, jeder Listenpunkt höchstens 2 Sätze.\
+"""
+
+_POINT = {
+    "type": "object",
+    "properties": {
+        "title": {"type": "string", "description": "kurz, z. B. 'Süßgetränke' oder 'Gemüse'"},
+        "detail": {"type": "string", "description": "Begründung mit Bezug auf das Tagebuch und ein konkreter Tipp"},
+    },
+    "required": ["title", "detail"],
+    "additionalProperties": False,
+}
+
+REPORT_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "score": {"type": "integer", "description": "Gesamtnote 1 (sehr ungesund) bis 10 (sehr gesund)"},
+        "headline": {"type": "string"},
+        "summary": {"type": "string"},
+        "positives": {"type": "array", "items": {"type": "string"}},
+        "reduce": {"type": "array", "items": _POINT},
+        "increase": {"type": "array", "items": _POINT},
+        "tips": {"type": "array", "items": {"type": "string"}},
+        "weight_comment": {"type": "string"},
+    },
+    "required": ["score", "headline", "summary", "positives", "reduce", "increase", "tips", "weight_comment"],
+    "additionalProperties": False,
+}
+
+
+def weekly_report(diary_text: str, model: str, effort: str) -> dict:
+    """Erstellt den Wochenbericht (siehe REPORT_SCHEMA) aus dem aufbereiteten Tagebuch."""
+    if config.FAKE_AI:
+        return _fake_report(model)
+    result = _request(
+        model,
+        effort,
+        REPORT_SYSTEM_PROMPT,
+        [{"type": "text", "text": diary_text}],
+        REPORT_SCHEMA,
+        "Die KI hat den Wochenbericht abgelehnt.",
+    )
+    try:
+        result["score"] = max(1, min(10, int(result["score"])))
+        for key in ("positives", "reduce", "increase", "tips"):
+            if not isinstance(result[key], list):
+                raise TypeError(key)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise AIError("Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.") from exc
+    return result
+
+
+def _fake_report(model: str) -> dict:
+    return {
+        "score": 6,
+        "headline": "Testbericht: solide Woche mit Luft nach oben beim Gemüse.",
+        "summary": "Testmodus (KALORIEN_FAKE_AI=1): feste Beispieltexte, keine echte Auswertung.",
+        "positives": ["Regelmäßig gefrühstückt", "Genug Eiweiß an den meisten Tagen"],
+        "reduce": [{"title": "Süßes am Abend", "detail": "Beispieltext: Öfter Obst statt Schokolade."}],
+        "increase": [{"title": "Gemüse", "detail": "Beispieltext: Zu jedem Mittagessen eine Portion Gemüse."}],
+        "tips": ["Beispiel: Wasser statt Saft", "Beispiel: Mittags einen Salat dazu"],
+        "weight_comment": "Beispieltext zur Energiebilanz.",
+        "model": model,
+    }
 
 
 def _fake_estimate(description: str | None, model: str) -> dict:

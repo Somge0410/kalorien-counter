@@ -1,11 +1,14 @@
 """Kalorien-Tagebuch: Web-Server (FastAPI)."""
 
+import asyncio
 import csv
 import io
 import json
+import logging
 import sqlite3
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
+from typing import Literal
 
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
@@ -13,16 +16,34 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import ai, auth, config, db, images
+from . import ai, auth, config, db, energy, health, images, reports
+
+log = logging.getLogger("kalorien")
 
 MEAL_TYPES = ("fruehstueck", "mittag", "abend", "snack")
 TIME_FORMAT = "%Y-%m-%dT%H:%M"
 
 
+async def report_scheduler() -> None:
+    """Prüft stündlich, ob Wochenberichte fällig sind (montags ab 6 Uhr für die Vorwoche)."""
+    await asyncio.sleep(60)
+    while True:
+        try:
+            await asyncio.to_thread(reports.run_due)
+        except Exception:
+            log.exception("Fehler beim Erstellen der Wochenberichte")
+        await asyncio.sleep(3600)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
+    task = asyncio.create_task(report_scheduler()) if config.AUTO_REPORTS else None
     yield
+    if task:
+        task.cancel()
+        with suppress(asyncio.CancelledError):
+            await task
 
 
 app = FastAPI(title="Kalorien", lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
@@ -130,13 +151,7 @@ def get_meal(conn: sqlite3.Connection, meal_id: int, user_id: int) -> sqlite3.Ro
     return row
 
 
-def ai_settings(conn: sqlite3.Connection) -> dict:
-    """Gewähltes KI-Modell und Gründlichkeit – aus den App-Einstellungen, sonst aus der .env."""
-    stored = {r["key"]: r["value"] for r in conn.execute("SELECT key, value FROM settings")}
-    return {
-        "model": stored.get("ai_model") or config.MODEL,
-        "effort": stored.get("ai_effort", config.EFFORT),
-    }
+ai_settings = ai.current_settings
 
 
 def run_analysis(conn: sqlite3.Connection, meal: sqlite3.Row) -> None:
@@ -234,24 +249,71 @@ def logout(request: Request):
     return {"ok": True}
 
 
+def me_out(conn: sqlite3.Connection, user: sqlite3.Row) -> dict:
+    unread = conn.execute(
+        """SELECT week_start FROM reports WHERE user_id = ? AND status = 'ok' AND seen_at IS NULL
+           ORDER BY week_start DESC LIMIT 1""",
+        (user["id"],),
+    ).fetchone()
+    return {
+        **user_out(user),
+        "sex": user["sex"],
+        "birth_year": user["birth_year"],
+        "height_cm": user["height_cm"],
+        "weight_kg": health.latest_weight(conn, user["id"]),
+        "has_health_token": bool(user["health_token_hash"]),
+        "unread_report": unread["week_start"] if unread else None,
+    }
+
+
 @app.get("/api/me")
-def me(user: sqlite3.Row = Depends(current_user)):
-    return user_out(user)
+def me(user: sqlite3.Row = Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    return me_out(conn, user)
 
 
 class SettingsIn(BaseModel):
     display_name: str | None = Field(default=None, min_length=1, max_length=60)
     daily_goal: int | None = Field(default=None, ge=500, le=10000)
+    sex: Literal["m", "w"] | None = None
+    birth_year: int | None = Field(default=None, ge=1900, le=2030)
+    height_cm: int | None = Field(default=None, ge=100, le=250)
+    weight_kg: float | None = Field(default=None, ge=25, le=400)
 
 
 @app.put("/api/me")
 def update_me(body: SettingsIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
-    if body.display_name is not None:
-        conn.execute("UPDATE users SET display_name = ? WHERE id = ?", (body.display_name.strip(), user["id"]))
-    if body.daily_goal is not None:
-        conn.execute("UPDATE users SET daily_goal = ? WHERE id = ?", (body.daily_goal, user["id"]))
+    changes = body.model_dump(exclude_unset=True)
+    if changes.get("display_name") is not None:
+        conn.execute("UPDATE users SET display_name = ? WHERE id = ?", (changes["display_name"].strip(), user["id"]))
+    if changes.get("daily_goal") is not None:
+        conn.execute("UPDATE users SET daily_goal = ? WHERE id = ?", (changes["daily_goal"], user["id"]))
+    if "birth_year" in changes and changes["birth_year"] and changes["birth_year"] > date.today().year - 5:
+        raise HTTPException(400, "Bitte ein gültiges Geburtsjahr angeben.")
+    for column in ("sex", "birth_year", "height_cm"):
+        if column in changes:
+            conn.execute(f"UPDATE users SET {column} = ? WHERE id = ?", (changes[column], user["id"]))
     conn.commit()
-    return user_out(conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
+    # Ein geändertes Gewicht zählt als Messung von heute
+    weight = changes.get("weight_kg")
+    if weight is not None and weight != health.latest_weight(conn, user["id"]):
+        health.save(conn, user["id"], date.today(), {"weight_kg": round(weight, 1)}, source="app")
+    return me_out(conn, conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
+
+
+@app.post("/api/me/health-token")
+def create_health_token(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Neuer Schlüssel für den Kurzbefehl. Wird nur dieses eine Mal angezeigt; ein alter wird ungültig."""
+    token = auth.new_token()
+    conn.execute("UPDATE users SET health_token_hash = ? WHERE id = ?", (auth.token_hash(token), user["id"]))
+    conn.commit()
+    return {"token": token}
+
+
+@app.delete("/api/me/health-token")
+def delete_health_token(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    conn.execute("UPDATE users SET health_token_hash = NULL WHERE id = ?", (user["id"],))
+    conn.commit()
+    return {"ok": True}
 
 
 class PasswordIn(BaseModel):
@@ -439,6 +501,7 @@ def day_view(day: str, user=Depends(current_user), conn: sqlite3.Connection = De
     ).fetchall()
     meals = [meal_out(r) for r in rows]
     counted = [m for m in meals if m["kcal"] is not None]
+    summary = energy.summarize(conn, user, d, 1)
     return {
         "date": d.isoformat(),
         "goal": user["daily_goal"],
@@ -447,7 +510,117 @@ def day_view(day: str, user=Depends(current_user), conn: sqlite3.Connection = De
         "carbs_g": round(sum(m["carbs_g"] or 0 for m in counted)),
         "fat_g": round(sum(m["fat_g"] or 0 for m in counted)),
         "meals": meals,
+        "energy": summary["days"][0],
+        "profile_missing": summary["profile_missing"],
     }
+
+
+# ---------------------------------------------------------------- Aktivität & Gewicht
+
+
+class HealthIn(BaseModel):
+    active_kcal: int | None = Field(default=None, ge=0, le=10000)
+    steps: int | None = Field(default=None, ge=0, le=200000)
+    weight_kg: float | None = Field(default=None, ge=20, le=400)
+    resting_kcal: int | None = Field(default=None, ge=0, le=6000)
+
+
+@app.put("/api/health/{day}")
+def put_health(day: str, body: HealthIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    d = parse_day(day)
+    values = body.model_dump(exclude_unset=True)
+    if "weight_kg" in values and values["weight_kg"] is not None:
+        values["weight_kg"] = round(values["weight_kg"], 1)
+    health.save(conn, user["id"], d, values, source="app")
+    return day_view(day, user, conn)
+
+
+def user_from_token(request: Request, conn: sqlite3.Connection) -> sqlite3.Row:
+    header = request.headers.get("authorization", "").strip()
+    token = header[7:].strip() if header.lower().startswith("bearer ") else header
+    if not token:
+        raise HTTPException(401, "Schlüssel fehlt. Im Kurzbefehl als Header „Authorization“ mitschicken.")
+    row = conn.execute("SELECT * FROM users WHERE health_token_hash = ?", (auth.token_hash(token),)).fetchone()
+    if row is None:
+        raise HTTPException(401, "Schlüssel ungültig. In der App unter Einstellungen einen neuen erstellen.")
+    return row
+
+
+@app.post("/api/health/import")
+async def import_health(request: Request, conn: sqlite3.Connection = Depends(db.get_db)):
+    """Empfängt Aktivitätsdaten vom Apple-Health-Kurzbefehl (Anmeldung per Schlüssel statt Passwort)."""
+    user = user_from_token(request, conn)
+    try:
+        data = await request.json()
+    except ValueError:
+        data = dict(await request.form())
+    if not isinstance(data, dict):
+        raise HTTPException(400, "Bitte die Werte als JSON-Objekt schicken.")
+    try:
+        day, values, notes = health.parse_import(data, date.today())
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+    if not values:
+        received = ", ".join(f"{k}={v!r}" for k, v in list(data.items())[:6]) or "nichts"
+        raise HTTPException(400, f"Keine verwertbaren Werte gefunden (empfangen: {received}).")
+    health.save(conn, user["id"], day, values, source="kurzbefehl")
+
+    parts = []
+    if "active_kcal" in values:
+        parts.append(f"{values['active_kcal']} kcal aktiv")
+    if "steps" in values:
+        parts.append(f"{values['steps']:,} Schritte".replace(",", "."))
+    if "weight_kg" in values:
+        parts.append(f"{values['weight_kg']:.1f} kg".replace(".", ","))
+    if "resting_kcal" in values:
+        parts.append(f"{values['resting_kcal']} kcal Ruheenergie")
+    message = f"Gespeichert für {day:%d.%m.}: " + ", ".join(parts)
+    if notes:
+        message += " (" + " ".join(notes) + ")"
+    return {"ok": True, "date": day.isoformat(), "saved": values, "message": message}
+
+
+# ---------------------------------------------------------------- Wochenbericht
+
+
+def week_out(conn: sqlite3.Connection, user: sqlite3.Row, monday: date, mark_seen: bool = True) -> dict:
+    stats = energy.summarize(conn, user, monday, 7)
+    row = reports.get(conn, user["id"], monday.isoformat())
+    if row is not None and mark_seen and row["status"] == "ok" and not row["seen_at"]:
+        conn.execute("UPDATE reports SET seen_at = datetime('now') WHERE id = ?", (row["id"],))
+        conn.commit()
+    today = date.today()
+    return {
+        "week_start": monday.isoformat(),
+        "week_end": (monday + timedelta(days=6)).isoformat(),
+        "iso_week": monday.isocalendar().week,
+        "is_current": monday == reports.week_start(today),
+        "is_future": monday > today,
+        "goal": user["daily_goal"],
+        "stats": stats,
+        "report": reports.out(row),
+        "can_generate": stats["days_logged"] > 0,
+    }
+
+
+@app.get("/api/weeks/{day}")
+def week_view(day: str, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    return week_out(conn, user, reports.week_start(parse_day(day)))
+
+
+@app.post("/api/weeks/{day}/report")
+def create_report(day: str, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    monday = reports.week_start(parse_day(day))
+    if monday > date.today():
+        raise HTTPException(400, "Für zukünftige Wochen gibt es noch keinen Bericht.")
+    requested_at = conn.execute("SELECT datetime('now')").fetchone()[0]
+    try:
+        reports.generate(conn, user, monday, unless_newer_than=requested_at)
+    except reports.NoData as exc:
+        raise HTTPException(400, str(exc)) from None
+    except ai.AIError as exc:
+        raise HTTPException(502, f"{exc} Der bisherige Bericht bleibt erhalten.") from None
+    return week_out(conn, user, monday)
 
 
 @app.get("/api/stats")
@@ -467,7 +640,10 @@ def stats(end: str | None = None, days: int = 30, user=Depends(current_user), co
         d = (start_day + timedelta(days=i)).isoformat()
         r = by_day.get(d)
         result.append({"date": d, "kcal": (r["kcal"] or 0) if r else 0, "meals": r["meals"] if r else 0})
-    return {"goal": user["daily_goal"], "days": result}
+    summary = energy.summarize(conn, user, start_day, days)
+    keys = ("days_counted", "days_elapsed", "avg_balance", "est_change_kg", "measured_change_kg",
+            "weight_from", "weight_to", "profile_missing")
+    return {"goal": user["daily_goal"], "days": result, "energy": {k: summary[k] for k in keys}}
 
 
 @app.get("/api/export.csv")

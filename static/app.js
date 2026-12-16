@@ -14,6 +14,11 @@ const MEAL_TYPES = {
 const MEAL_ICONS = { fruehstueck: "🥐", mittag: "🍽️", abend: "🍲", snack: "🍎" };
 const numberFormat = new Intl.NumberFormat("de-DE");
 const fmt = (n) => numberFormat.format(Math.round(n ?? 0));
+const decimalFormat = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 1, maximumFractionDigits: 1 });
+const fmt1 = (n) => decimalFormat.format(n);
+const sign = (n) => (n > 0 ? "+" : n < 0 ? "−" : "±");
+const signed = (n) => sign(Math.round(n)) + fmt(Math.abs(n));
+const signedKg = (n) => sign(Math.round(n * 10)) + fmt1(Math.abs(n)) + " kg";
 
 const pad = (n) => String(n).padStart(2, "0");
 const dateStr = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -31,11 +36,17 @@ const nowLocal = () => {
   const d = new Date();
   return `${dateStr(d)}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 };
+/** Montag der Woche, in der der Tag liegt */
+const weekStartStr = (s) => shiftDay(s, -((parseDay(s).getDay() + 6) % 7));
 
 function dayLabel(day) {
-  if (day === todayStr()) return "Heute";
-  if (day === shiftDay(todayStr(), -1)) return "Gestern";
-  return parseDay(day).toLocaleDateString("de-DE", { weekday: "long", day: "numeric", month: "long" });
+  const today = todayStr();
+  if (day === today) return "Heute";
+  if (day === shiftDay(today, -1)) return "Gestern";
+  if (day === shiftDay(today, 1)) return "Morgen";
+  const options = { weekday: "long", day: "numeric", month: "long" };
+  if (day.slice(0, 4) !== today.slice(0, 4)) options.year = "numeric";
+  return parseDay(day).toLocaleDateString("de-DE", options);
 }
 
 function shortDay(day) {
@@ -143,6 +154,9 @@ const state = {
   addPhoto: null,
   addPreviewUrl: null,
   currentMeal: null,
+  dayData: null,
+  week: null,
+  weekRequest: 0,
 };
 
 /* ================================================================ Tagesansicht */
@@ -150,15 +164,22 @@ const state = {
 async function loadDay() {
   const requestId = ++state.dayRequest;
   $("#day-label").textContent = dayLabel(state.day);
-  $("#next-day").disabled = state.day >= todayStr();
+  $("#day-input").value = state.day;
+  $("#to-today").hidden = state.day === todayStr();
   try {
     const data = await api(`/api/days/${state.day}`);
     if (requestId !== state.dayRequest) return; // inzwischen anderer Tag gewählt
-    renderSummary(data);
-    renderMeals(data.meals);
+    renderDay(data);
   } catch (err) {
     toast(err.message, true);
   }
+}
+
+function renderDay(data) {
+  state.dayData = data;
+  renderSummary(data);
+  renderActivity(data);
+  renderMeals(data.meals);
 }
 
 function renderSummary(data) {
@@ -195,6 +216,97 @@ function renderSummary(data) {
     </div>`;
 }
 
+function renderActivity(data) {
+  const el = $("#activity");
+  const e = data.energy;
+  if (e.status === "zukunft") {
+    el.hidden = true;
+    return;
+  }
+  el.hidden = false;
+  const hasHealth = e.active_measured || e.steps || e.weight_kg;
+  const editButton = `<button type="button" class="btn secondary small" data-action="edit-health">
+    ${hasHealth ? "Bearbeiten" : "Aktivität eintragen"}</button>`;
+  const facts = [
+    e.steps ? `👣 ${fmt(e.steps)} Schritte` : "",
+    e.weight_kg ? `⚖️ ${fmt1(e.weight_kg)} kg` : "",
+  ].filter(Boolean);
+  const factLine = facts.length ? facts.join(" · ") : '<span class="muted">Keine Health-Daten</span>';
+
+  if (e.expenditure == null) {
+    el.innerHTML = `
+      <div class="act-foot">
+        <span>${factLine}</span>
+        ${editButton}
+      </div>
+      <p class="hint">Trag unter Einstellungen deine Körperdaten ein (Größe, Geburtsjahr, Gewicht) –
+        dann schätzt die App deinen Verbrauch und die Kalorienbilanz.</p>`;
+    return;
+  }
+  const isToday = e.status === "heute";
+  const balance = e.balance;
+  el.innerHTML = `
+    <div class="act-head">
+      <div class="act-num">
+        <span class="act-label">Verbrauch${isToday ? " heute" : ""}</span>
+        <strong>${fmt(e.expenditure)} <small>kcal</small></strong>
+      </div>
+      ${
+        balance == null
+          ? ""
+          : `<div class="act-num act-balance ${balance > 0 ? "plus" : "minus"}">
+              <span class="act-label">Bilanz${isToday ? " bisher" : ""}</span>
+              <strong>${signed(balance)} <small>kcal</small></strong>
+            </div>`
+      }
+    </div>
+    <div class="act-parts">Grundumsatz ${fmt(e.resting_kcal)} · Aktivität ${fmt(e.active_kcal)}${
+      e.active_measured ? "" : " (geschätzt)"
+    } · Verdauung ${fmt(e.digestion_kcal)}</div>
+    <div class="act-foot">
+      <span>${factLine}</span>
+      ${editButton}
+    </div>`;
+}
+
+function openHealthDialog() {
+  const e = state.dayData && state.dayData.energy;
+  if (!e) return;
+  $("#health-day").textContent = dayLabel(state.dayData.date);
+  $("#health-active").value = e.active_measured ? e.active_kcal : "";
+  $("#health-steps").value = e.steps ?? "";
+  $("#health-weight").value = e.weight_kg ?? "";
+  $("#health-source").textContent =
+    e.health_source === "kurzbefehl"
+      ? "Diese Werte kamen vom Health-Kurzbefehl. Schickt er später neue, werden sie überschrieben."
+      : "";
+  $("#dlg-health").showModal();
+}
+
+async function onHealthSubmit(event) {
+  event.preventDefault();
+  const read = (id, integer) => {
+    const value = $(id).value.trim().replace(",", ".");
+    if (value === "") return null;
+    return integer ? Math.round(Number(value)) : Math.round(Number(value) * 10) / 10;
+  };
+  try {
+    const data = await api(`/api/health/${state.dayData.date}`, {
+      method: "PUT",
+      json: {
+        active_kcal: read("#health-active", true),
+        steps: read("#health-steps", true),
+        weight_kg: read("#health-weight", false),
+      },
+    });
+    $("#dlg-health").close();
+    if (data.date === state.day) renderDay(data);
+    toast("Gespeichert");
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 function mealTitle(meal) {
   return meal.dish_name || meal.description || "Mahlzeit";
 }
@@ -208,9 +320,10 @@ function renderMeals(meals) {
         ? `<img src="${esc(meal.thumb_url)}" alt="" loading="lazy">`
         : `<span aria-hidden="true">${MEAL_ICONS[meal.meal_type] || "🍽️"}</span>`;
       const failed = meal.status !== "ok";
+      const planned = meal.eaten_at > nowLocal() ? ' · <span class="planned">geplant</span>' : "";
       const meta = failed
         ? `<div class="meal-meta error">Schätzung fehlgeschlagen – antippen</div>`
-        : `<div class="meal-meta">${esc(meal.eaten_at.slice(11, 16))} · ${esc(MEAL_TYPES[meal.meal_type] || "")}</div>`;
+        : `<div class="meal-meta">${esc(meal.eaten_at.slice(11, 16))} · ${esc(MEAL_TYPES[meal.meal_type] || "")}${planned}</div>`;
       const kcal = meal.kcal == null ? "–" : fmt(meal.kcal);
       return `
         <li>
@@ -242,7 +355,6 @@ function openAddDialog() {
 
   const time = state.day === todayStr() ? nowLocal() : `${state.day}T12:00`;
   $("#add-time").value = time;
-  $("#add-time").max = `${todayStr()}T23:59`;
   const type = guessMealType(time);
   $$('input[name="meal_type"]').forEach((r) => (r.checked = r.value === type));
   setBusy($("#dlg-add"), $("#add-busy"), false);
@@ -478,6 +590,7 @@ async function loadHistory() {
     const data = await api(`/api/stats?days=30&end=${todayStr()}`);
     renderChart(data);
     renderHistoryStats(data);
+    renderHistoryEnergy(data.energy);
     renderHistoryList(data);
   } catch (err) {
     toast(err.message, true);
@@ -544,6 +657,21 @@ function renderHistoryStats({ goal, days }) {
     <div class="stat"><b>${onTarget}/${logged.length}</b><span>Tage im Ziel</span></div>`;
 }
 
+function renderHistoryEnergy(e) {
+  let text = "";
+  if (e.est_change_kg != null) {
+    text =
+      `Energiebilanz: Ø ${signed(e.avg_balance)} kcal pro Tag – das entspricht geschätzt ` +
+      `${signedKg(e.est_change_kg)} in 30 Tagen (aus ${e.days_counted} vollständig erfassten Tagen).`;
+  } else if (e.profile_missing) {
+    text = "Mit Körperdaten in den Einstellungen schätzt die App auch, wie sich dein Gewicht entwickelt.";
+  }
+  if (e.measured_change_kg != null) {
+    text += ` Gewogen: ${fmt1(e.weight_from)} → ${fmt1(e.weight_to)} kg (${signedKg(e.measured_change_kg)}).`;
+  }
+  $("#history-energy").textContent = text.trim();
+}
+
 function renderHistoryList({ goal, days }) {
   const logged = days.filter((d) => d.meals > 0).reverse();
   $("#history-list").innerHTML = logged.length
@@ -563,12 +691,200 @@ function renderHistoryList({ goal, days }) {
     : `<li class="empty"><p class="muted">In den letzten 30 Tagen gibt es noch keine Einträge.</p></li>`;
 }
 
+/* ================================================================ Wochenbericht */
+
+function weekLabel(monday) {
+  const sunday = shiftDay(monday, 6);
+  const a = parseDay(monday);
+  const b = parseDay(sunday);
+  const kw = isoWeek(a);
+  const from = a.toLocaleDateString("de-DE", { day: "numeric", month: a.getMonth() === b.getMonth() ? undefined : "short" });
+  const to = b.toLocaleDateString("de-DE", { day: "numeric", month: "short" });
+  return `KW ${kw} · ${from.replace(/\.$/, "")}.–${to}`;
+}
+
+function isoWeek(d) {
+  const t = new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()));
+  t.setUTCDate(t.getUTCDate() + 4 - (t.getUTCDay() || 7));
+  const yearStart = new Date(Date.UTC(t.getUTCFullYear(), 0, 1));
+  return Math.ceil(((t - yearStart) / 86400000 + 1) / 7);
+}
+
+async function loadWeek() {
+  if (!state.week) state.week = weekStartStr(todayStr());
+  const requestId = ++state.weekRequest;
+  const current = weekStartStr(todayStr());
+  $("#week-label").textContent = state.week === current ? `Diese Woche · ${weekLabel(state.week).split(" · ")[1]}` : weekLabel(state.week);
+  $("#next-week").disabled = state.week >= current;
+  try {
+    const data = await api(`/api/weeks/${state.week}`);
+    if (requestId !== state.weekRequest) return;
+    renderWeek(data);
+    if (data.report && data.report.status === "ok" && state.me.unread_report === data.week_start) {
+      state.me.unread_report = null;
+      renderMe();
+    }
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function stat(value, label) {
+  return `<div class="stat"><b>${value}</b><span>${label}</span></div>`;
+}
+
+function renderWeek(data) {
+  const s = data.stats;
+  const elapsed = s.days_elapsed + (data.is_current ? 1 : 0);
+  let hint = "";
+  if (s.est_change_kg != null) {
+    hint =
+      `Geschätzte Gewichtsveränderung aus der Kalorienbilanz (Ø ${signed(s.avg_balance)} kcal am Tag, ` +
+      `${s.days_counted} vollständig erfasste Tage; 7.700 kcal ≈ 1 kg).`;
+  } else if (s.profile_missing) {
+    hint = "Für Verbrauch und Gewichtsschätzung fehlen Körperdaten – siehe Einstellungen.";
+  } else if (s.days_elapsed) {
+    hint = "Für eine Gewichtsschätzung braucht es mindestens einen vollständig erfassten Tag.";
+  }
+  if (s.days_incomplete) {
+    hint += ` ${s.days_incomplete} ${s.days_incomplete === 1 ? "Tag wirkt" : "Tage wirken"} unvollständig und ${
+      s.days_incomplete === 1 ? "zählt" : "zählen"
+    } nicht mit.`;
+  }
+  const weighed =
+    s.measured_change_kg != null
+      ? `<p class="weighed">⚖️ Gewogen: ${fmt1(s.weight_from)} → ${fmt1(s.weight_to)} kg <b>(${signedKg(s.measured_change_kg)})</b></p>`
+      : "";
+
+  const dayRows = s.days
+    .filter((d) => d.status !== "zukunft")
+    .map((d) => {
+      const label = parseDay(d.date).toLocaleDateString("de-DE", { weekday: "short", day: "numeric", month: "numeric" });
+      const note =
+        d.status === "fehlt"
+          ? '<span class="muted">nichts eingetragen</span>'
+          : `${fmt(d.intake)} kcal${
+              d.balance != null && d.status === "ok" ? ` · <span class="${d.balance > 0 ? "plus" : "minus"}">${signed(d.balance)}</span>` : ""
+            }${d.status === "unvollstaendig" ? ' · <span class="muted">unvollständig?</span>' : ""}${
+              d.status === "heute" ? ' · <span class="muted">läuft noch</span>' : ""
+            }`;
+      return `<li><button type="button" class="week-day" data-day="${d.date}"><span>${esc(label)}</span><span>${note}</span></button></li>`;
+    })
+    .join("");
+
+  $("#week-stats").innerHTML = data.is_future
+    ? '<p class="muted">Diese Woche hat noch nicht begonnen.</p>'
+    : `
+      <div class="stat-row">
+        ${stat(s.avg_intake == null ? "–" : fmt(s.avg_intake), "Ø kcal am Tag")}
+        ${stat(`${s.days_logged}/${elapsed}`, "Tage erfasst")}
+        ${stat(s.avg_protein_g == null ? "–" : `${fmt(s.avg_protein_g)} g`, "Ø Eiweiß")}
+      </div>
+      <div class="stat-row">
+        ${stat(s.avg_expenditure == null ? "–" : fmt(s.avg_expenditure), "Ø Verbrauch")}
+        ${stat(s.avg_steps == null ? "–" : fmt(s.avg_steps), "Ø Schritte")}
+        ${stat(s.est_change_kg == null ? "–" : signedKg(s.est_change_kg), "Gewicht geschätzt")}
+      </div>
+      ${weighed}
+      ${hint ? `<p class="hint">${esc(hint)}</p>` : ""}
+      <ul class="week-days">${dayRows}</ul>`;
+
+  $("#week-report").innerHTML = renderReport(data);
+}
+
+function renderReport(data) {
+  if (data.is_future) return "";
+  const r = data.report;
+  const button = (label, primary) =>
+    `<button type="button" class="btn ${primary ? "primary" : "secondary"}" data-action="generate-report">${label}</button>`;
+
+  if (!r) {
+    if (!data.can_generate) {
+      return `<div class="card"><p class="muted">Noch keine Einträge in dieser Woche – ohne Einträge gibt es keinen Bericht.</p></div>`;
+    }
+    const text = data.is_current
+      ? "Der Wochenbericht entsteht automatisch am Montag. Du kannst dir aber schon jetzt einen Zwischenstand erstellen lassen."
+      : "Für diese Woche gibt es noch keinen Bericht.";
+    return `<div class="card report-empty"><p>${text}</p><div class="stack">${button("📊 Bericht erstellen", true)}</div>
+      <p class="hint">Kostet je nach Modell wenige Cent.</p></div>`;
+  }
+  if (r.status === "pending") {
+    return `<div class="card"><p>Der Bericht wird gerade erstellt …</p>
+      <div class="stack"><button type="button" class="btn secondary" data-action="reload-week">Aktualisieren</button></div></div>`;
+  }
+  if (r.status === "error") {
+    return `<div class="card"><div class="note error"><p><b>Der Bericht hat nicht geklappt.</b><br>${esc(r.error)}</p></div>
+      <div class="stack">${button("Erneut versuchen", true)}</div></div>`;
+  }
+
+  const c = r.content;
+  const band = c.score >= 8 ? "good" : c.score >= 5 ? "mid" : "low";
+  const created = new Date(r.created_at.replace(" ", "T") + "Z").toLocaleString("de-DE", {
+    weekday: "short",
+    day: "numeric",
+    month: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  const list = (items) => `<ul class="report-list">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>`;
+  const points = (items) =>
+    `<ul class="report-list">${items.map((i) => `<li><b>${esc(i.title)}:</b> ${esc(i.detail)}</li>`).join("")}</ul>`;
+  const section = (title, body, show = true) => (show ? `<h3 class="report-h">${title}</h3>${body}` : "");
+  return `
+    <article class="card report">
+      <div class="report-head">
+        <div class="score score-${band}" aria-label="Note ${c.score} von 10"><b>${c.score}</b><span>/10</span></div>
+        <div>
+          <h2>${esc(c.headline)}</h2>
+          <p class="muted small">Erstellt ${esc(created)}${r.model_label ? ` · ${esc(r.model_label)}` : ""}</p>
+        </div>
+      </div>
+      <p>${esc(c.summary)}</p>
+      ${section("👍 Gut gemacht", list(c.positives), c.positives.length)}
+      ${section("⬇️ Weniger davon", points(c.reduce), c.reduce.length)}
+      ${section("⬆️ Mehr davon", points(c.increase), c.increase.length)}
+      ${section("⚖️ Gewicht", `<p>${esc(c.weight_comment)}</p>`, c.weight_comment)}
+      ${section("🎯 Für nächste Woche", list(c.tips), c.tips.length)}
+      <div class="stack">${button("🔄 Neu erstellen", false)}</div>
+      <p class="hint">Einschätzung der KI auf Basis geschätzter Werte – kein Ersatz für eine Ernährungsberatung.</p>
+    </article>`;
+}
+
+async function generateReport() {
+  const busy = $("#week-busy");
+  busy.hidden = false;
+  $("#week-report").hidden = true;
+  busy.scrollIntoView({ behavior: "smooth", block: "center" });
+  try {
+    const data = await api(`/api/weeks/${state.week}/report`, { method: "POST" });
+    if (data.week_start === state.week) renderWeek(data);
+    if (data.report && data.report.status === "ok") toast("Wochenbericht erstellt");
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    busy.hidden = true;
+    $("#week-report").hidden = false;
+  }
+}
+
+function goToWeek(monday) {
+  state.week = monday;
+  showView("week");
+  loadWeek();
+  window.scrollTo({ top: 0 });
+}
+
 /* ================================================================ Einstellungen */
 
 function openSettings() {
   $("#settings-user").textContent = `Angemeldet als ${state.me.username}`;
   $("#set-name").value = state.me.display_name;
   $("#set-goal").value = state.me.daily_goal;
+  $("#body-sex").value = state.me.sex || "";
+  $("#body-year").value = state.me.birth_year ?? "";
+  $("#body-height").value = state.me.height_cm ?? "";
+  $("#body-weight").value = state.me.weight_kg ?? "";
+  renderTokenState();
   $("#form-password").reset();
   $("#dlg-settings").showModal();
   loadAISettings().catch((err) => toast(err.message, true));
@@ -624,6 +940,67 @@ async function onSettingsSubmit(event) {
   }
 }
 
+async function onBodySubmit(event) {
+  event.preventDefault();
+  const read = (id) => {
+    const value = $(id).value.trim().replace(",", ".");
+    return value === "" ? null : Number(value);
+  };
+  const weight = read("#body-weight");
+  const payload = {
+    sex: $("#body-sex").value || null,
+    birth_year: read("#body-year"),
+    height_cm: read("#body-height"),
+  };
+  if (weight != null) payload.weight_kg = Math.round(weight * 10) / 10;
+  try {
+    state.me = await api("/api/me", { method: "PUT", json: payload });
+    toast("Körperdaten gespeichert");
+    refresh();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function renderTokenState() {
+  const has = state.me.has_health_token;
+  $("#token-state").textContent = has
+    ? "Ein Schlüssel ist eingerichtet. Ein neuer ersetzt ihn – der Kurzbefehl braucht dann den neuen."
+    : "Noch kein Schlüssel eingerichtet.";
+  $("#token-new").textContent = has ? "Neuen Schlüssel erstellen" : "Schlüssel erstellen";
+  $("#token-box").hidden = true;
+}
+
+async function onNewToken() {
+  if (state.me.has_health_token && !confirm("Neuen Schlüssel erstellen? Der bisherige funktioniert dann nicht mehr.")) return;
+  try {
+    const { token } = await api("/api/me/health-token", { method: "POST" });
+    state.me.has_health_token = true;
+    renderTokenState();
+    $("#token-value").textContent = `Bearer ${token}`;
+    $("#token-url").textContent = `${location.origin}/api/health/import`;
+    $("#token-box").hidden = false;
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function copyText(el) {
+  const text = el.textContent;
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Kopiert");
+  } catch {
+    // Ohne HTTPS gibt es keine Zwischenablage – dann wenigstens markieren
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+    toast("Markiert – jetzt über „Kopieren“ kopieren");
+  }
+}
+
 async function onPasswordSubmit(event) {
   event.preventDefault();
   const current = $("#pw-current").value;
@@ -648,6 +1025,7 @@ async function logout() {
 
 function renderMe() {
   $("#user-initial").textContent = (state.me.display_name || "?").trim().charAt(0).toUpperCase();
+  $("#week-dot").hidden = !state.me.unread_report;
 }
 
 /* ================================================================ Navigation */
@@ -655,12 +1033,15 @@ function renderMe() {
 function showView(view) {
   state.view = view;
   $("#view-day").hidden = view !== "day";
+  $("#view-week").hidden = view !== "week";
   $("#view-history").hidden = view !== "history";
+  $("#fab").hidden = view === "week";
   $$(".tabs button").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.view === view)));
 }
 
 function refresh() {
   if (state.view === "day") loadDay();
+  else if (state.view === "week") loadWeek();
   else loadHistory();
 }
 
@@ -676,7 +1057,35 @@ function goToDay(day) {
 function bindEvents() {
   $("#prev-day").addEventListener("click", () => goToDay(shiftDay(state.day, -1)));
   $("#next-day").addEventListener("click", () => goToDay(shiftDay(state.day, 1)));
-  $("#day-label").addEventListener("click", () => goToDay(todayStr()));
+  $("#to-today").addEventListener("click", () => goToDay(todayStr()));
+  $("#day-input").addEventListener("change", (event) => {
+    if (event.target.value) goToDay(event.target.value);
+  });
+  $("#day-input").addEventListener("click", (event) => {
+    try {
+      event.target.showPicker(); // Desktop-Browser öffnen den Kalender sonst nur über das kleine Symbol
+    } catch {
+      /* ältere Browser: Standardverhalten */
+    }
+  });
+
+  $("#prev-week").addEventListener("click", () => goToWeek(shiftDay(state.week, -7)));
+  $("#next-week").addEventListener("click", () => goToWeek(shiftDay(state.week, 7)));
+  $("#week-label").addEventListener("click", () => goToWeek(weekStartStr(todayStr())));
+  $("#week-report").addEventListener("click", (event) => {
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    if (action === "generate-report") generateReport();
+    if (action === "reload-week") loadWeek();
+  });
+  $("#week-stats").addEventListener("click", (event) => {
+    const item = event.target.closest("[data-day]");
+    if (item) goToDay(item.dataset.day);
+  });
+
+  $("#activity").addEventListener("click", (event) => {
+    if (event.target.closest('[data-action="edit-health"]')) openHealthDialog();
+  });
+  $("#form-health").addEventListener("submit", onHealthSubmit);
 
   $$(".tabs button").forEach((b) =>
     b.addEventListener("click", () => {
@@ -712,6 +1121,10 @@ function bindEvents() {
   $("#form-settings").addEventListener("submit", onSettingsSubmit);
   $("#form-password").addEventListener("submit", onPasswordSubmit);
   $("#form-ai").addEventListener("submit", onAISubmit);
+  $("#form-body").addEventListener("submit", onBodySubmit);
+  $("#token-new").addEventListener("click", onNewToken);
+  $("#token-copy").addEventListener("click", () => copyText($("#token-value")));
+  $("#token-url-copy").addEventListener("click", () => copyText($("#token-url")));
   $("#ai-model").addEventListener("change", updateModelHint);
   $("#btn-logout").addEventListener("click", logout);
 
@@ -753,6 +1166,7 @@ async function init() {
   }
   renderMe();
   loadDay();
+  if (state.me.unread_report) toast("📊 Dein Wochenbericht ist da – siehe „Woche“");
 }
 
 init();

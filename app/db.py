@@ -12,6 +12,10 @@ CREATE TABLE IF NOT EXISTS users (
     display_name  TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     daily_goal    INTEGER NOT NULL DEFAULT 2000,
+    sex           TEXT,                     -- m | w (für den Grundumsatz)
+    birth_year    INTEGER,
+    height_cm     INTEGER,
+    health_token_hash TEXT,                 -- Schlüssel für den Health-Kurzbefehl (nur als Hash)
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -48,7 +52,51 @@ CREATE TABLE IF NOT EXISTS settings (
     key   TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );
+
+-- Aktivität und Gewicht pro Tag (aus Apple Health per Kurzbefehl oder von Hand eingetragen)
+CREATE TABLE IF NOT EXISTS health_days (
+    user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    day          TEXT NOT NULL,             -- 'YYYY-MM-DD'
+    active_kcal  INTEGER,                   -- Aktive Energie (Bewegung, Sport)
+    resting_kcal INTEGER,                   -- Ruheenergie laut Health (nur genutzt, wenn Körperdaten fehlen)
+    steps        INTEGER,
+    weight_kg    REAL,
+    source       TEXT,                      -- app | kurzbefehl
+    updated_at   TEXT NOT NULL DEFAULT (datetime('now')),
+    PRIMARY KEY (user_id, day)
+);
+
+-- Wochenberichte der KI (eine Zeile pro Benutzer und Woche)
+CREATE TABLE IF NOT EXISTS reports (
+    id          INTEGER PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    week_start  TEXT NOT NULL,              -- Montag 'YYYY-MM-DD'
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending | ok | error
+    error       TEXT,
+    stats_json  TEXT,                       -- Wochenzahlen zum Zeitpunkt des Berichts
+    report_json TEXT,                       -- Antwort der KI
+    ai_model    TEXT,
+    seen_at     TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, week_start)
+);
 """
+
+# Spalten, die nach der ersten Version dazugekommen sind – werden in bestehende Datenbanken eingefügt.
+ADDED_USER_COLUMNS = {
+    "sex": "TEXT",
+    "birth_year": "INTEGER",
+    "height_cm": "INTEGER",
+    "health_token_hash": "TEXT",
+}
+
+
+def _migrate(conn: sqlite3.Connection) -> None:
+    existing = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
+    for name, declaration in ADDED_USER_COLUMNS.items():
+        if name not in existing:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {name} {declaration}")
 
 
 def connect() -> sqlite3.Connection:
@@ -64,6 +112,9 @@ def init() -> None:
     conn = connect()
     try:
         conn.execute("PRAGMA journal_mode = WAL")
+        # Alte Datenbanken zuerst ergänzen: das Schema unten legt nur fehlende Tabellen an.
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'").fetchone():
+            _migrate(conn)
         conn.executescript(SCHEMA)
         conn.commit()
     finally:
