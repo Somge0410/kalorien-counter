@@ -6,7 +6,7 @@ import sqlite3
 import threading
 from datetime import date, datetime, timedelta
 
-from . import ai, db, energy, health
+from . import ai, db, energy, health, push
 
 log = logging.getLogger("kalorien.reports")
 
@@ -260,6 +260,26 @@ def due_week(now: datetime) -> date:
     return week_start((now - timedelta(hours=AUTO_AFTER_HOURS)).date()) - timedelta(days=7)
 
 
+def notify(conn: sqlite3.Connection, user: sqlite3.Row, monday: date, row: sqlite3.Row) -> dict | None:
+    """Mitteilung aufs Handy: der Wochenbericht ist da (wenn Geräte eingeschaltet sind)."""
+    try:
+        content = json.loads(row["report_json"]) if row["report_json"] else {}
+        body = "Tippen zum Ansehen."
+        if user["push_details"] and content.get("headline"):
+            body = f"{content.get('score', '?')}/10 – {content['headline']}"
+        return push.send_to_user(
+            conn,
+            user["id"],
+            "📊 Dein Wochenbericht ist da",
+            body[:180],
+            url=f"/?woche={monday.isoformat()}",
+            tag=f"bericht-{monday.isoformat()}",
+        )
+    except Exception:  # Mitteilungen dürfen den Bericht nie verhindern
+        log.exception("Mitteilung zum Wochenbericht für %s fehlgeschlagen", user["username"])
+        return None
+
+
 def run_due(now: datetime | None = None) -> int:
     """Erstellt fällige Wochenberichte für alle Benutzer. Gibt die Anzahl neuer Berichte zurück."""
     now = now or datetime.now()
@@ -287,6 +307,7 @@ def run_due(now: datetime | None = None) -> int:
             if result["status"] == "ok":
                 created += 1
                 log.info("Wochenbericht %s für %s erstellt", week, user["username"])
+                notify(conn, user, monday, result)
             else:
                 log.warning("Wochenbericht für %s fehlgeschlagen: %s", user["username"], result["error"])
     finally:

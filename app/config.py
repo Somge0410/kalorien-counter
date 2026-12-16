@@ -46,6 +46,10 @@ BACKUP_DIR = Path(_backup_dir).expanduser().resolve() if _backup_dir else DATA_D
 BACKUP_DIR_CUSTOM = bool(_backup_dir)
 BACKUP_KEEP = max(1, int(os.environ.get("KALORIEN_BACKUP_KEEP", "").strip() or 14))
 
+# Mitteilungen (Web Push): Absender-Angabe in der Unterschrift, mailto:… oder https://…
+# Leer = die https-Adresse, über die die App geöffnet wird (z. B. die Tailscale-Adresse)
+PUSH_CONTACT = os.environ.get("KALORIEN_PUSH_CONTACT", "").strip()
+
 # Auf 1 setzen, wenn die Seite ausschließlich über HTTPS erreichbar ist (z. B. via Tailscale).
 HTTPS_ONLY = os.environ.get("KALORIEN_HTTPS_ONLY") == "1"
 

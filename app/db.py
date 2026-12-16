@@ -99,6 +99,19 @@ CREATE TABLE IF NOT EXISTS ai_usage (
 
 CREATE INDEX IF NOT EXISTS ai_usage_time ON ai_usage(created_at);
 
+-- Geräte, die Mitteilungen bekommen (Web Push)
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    id         INTEGER PRIMARY KEY,
+    user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    endpoint   TEXT NOT NULL UNIQUE,            -- Adresse beim Mitteilungsdienst (Apple, Google, Mozilla)
+    p256dh     TEXT NOT NULL,                   -- Schlüssel des Geräts
+    auth       TEXT NOT NULL,
+    device     TEXT,                            -- z. B. „iPhone“
+    created_at TEXT NOT NULL,                   -- Ortszeit
+    last_ok_at TEXT,
+    last_error TEXT
+);
+
 -- Zwischenspeicher für Open Food Facts (data_json NULL = Barcode unbekannt)
 CREATE TABLE IF NOT EXISTS products (
     code       TEXT PRIMARY KEY,
@@ -109,6 +122,7 @@ CREATE TABLE IF NOT EXISTS products (
 
 # Spalten, die nach der ersten Version dazugekommen sind – werden in bestehende Datenbanken eingefügt.
 ADDED_USER_COLUMNS = {
+    "push_details": "INTEGER NOT NULL DEFAULT 1",
     "protein_goal_g": "INTEGER",
     "sex": "TEXT",
     "birth_year": "INTEGER",

@@ -5,3 +5,5 @@ python-multipart>=0.0.18
 itsdangerous>=2.1
 pillow>=10.0
 zxing-cpp>=2.2
+http-ece>=1.1
+py-vapid>=1.9

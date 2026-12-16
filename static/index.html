@@ -299,6 +299,21 @@
       <div class="stack"><button type="submit" class="btn secondary">Körperdaten speichern</button></div>
     </form>
 
+    <div class="block" id="push-block">
+      <h3 class="block-title">Mitteilungen</h3>
+      <p class="hint">Montags eine Mitteilung aufs Handy, sobald dein Wochenbericht fertig ist.</p>
+      <p class="hint" id="push-state">…</p>
+      <label class="check" id="push-details-row" hidden>
+        <input type="checkbox" id="push-details">
+        <span>Note und Überschrift in der Mitteilung zeigen</span>
+      </label>
+      <div class="stack">
+        <button type="button" class="btn secondary" id="push-on" hidden>Mitteilungen auf diesem Gerät erlauben</button>
+        <button type="button" class="btn secondary" id="push-test" hidden>Testmitteilung senden</button>
+        <button type="button" class="btn secondary" id="push-off" hidden>Auf diesem Gerät ausschalten</button>
+      </div>
+    </div>
+
     <div class="block" id="health-connect">
       <h3 class="block-title">Apple Health verbinden</h3>
       <p class="hint">Ein Kurzbefehl auf dem iPhone schickt täglich aktive Energie, Schritte und Gewicht an die App.

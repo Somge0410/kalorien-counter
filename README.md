@@ -19,6 +19,7 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
   geschätzte Gewichtsveränderung
 - 👥 Mehrere Benutzer mit eigenem Login – jeder sieht nur seine eigenen Einträge
 - 💾 Automatische Datensicherung jede Nacht, dazu Download als ZIP
+- 🔔 Mitteilung aufs Handy, sobald montags der Wochenbericht fertig ist
 - 💶 Ungefähre KI-Kosten pro Monat und pro Mahlzeit
 - 📱 Läuft im Handy-Browser und lässt sich wie eine App auf den Homescreen legen
 
@@ -265,6 +266,28 @@ zu viel gab, was gefehlt hat und Vorsätze für die nächste Woche.
 - Es gilt dasselbe KI-Modell wie für die Fotos (Einstellungen → *KI-Schätzung*).
 - Wer keine automatischen Berichte will: `KALORIEN_AUTO_REPORTS=0` in die `.env`.
 
+### Mitteilung aufs Handy
+
+Ist der automatische Bericht fertig, kommt eine Mitteilung wie bei jeder App
+(„📊 Dein Wochenbericht ist da – 7/10: …“); Antippen öffnet die Woche.
+
+1. **iPhone:** Die App muss auf dem Home-Bildschirm liegen und **von dort** geöffnet werden
+   (Safari → Teilen → „Zum Home-Bildschirm“). Im normalen Safari-Tab erlaubt Apple keine
+   Mitteilungen. Nötig ist iOS 16.4 oder neuer.
+2. Einstellungen → *Mitteilungen* → **Mitteilungen auf diesem Gerät erlauben** und bei der
+   Nachfrage „Erlauben“ tippen.
+3. **Testmitteilung senden** – kommt sie an, ist alles eingerichtet.
+
+- Jedes Handy wird einzeln eingeschaltet; jeder bekommt nur seinen eigenen Bericht.
+- Die Mitteilung läuft über den Mitteilungsdienst von Apple (bzw. Google/Mozilla), verschlüsselt –
+  der Dienst kann den Inhalt nicht lesen. Wer trotzdem keine Note darin will: Haken bei
+  *Note und Überschrift in der Mitteilung zeigen* entfernen, dann steht dort nur „Tippen zum Ansehen“.
+- Zum Empfangen braucht das Handy kein Tailscale, zum Öffnen der App schon. Am Router muss nichts
+  eingestellt werden: Der Pi schickt die Mitteilung nur nach außen.
+- Kommt nichts mehr an (z. B. nachdem das App-Symbol gelöscht und neu angelegt wurde): in den
+  Einstellungen *Auf diesem Gerät ausschalten* und wieder erlauben. Dasselbe nach einer
+  Wiederherstellung auf einem neuen Pi, denn der Pi-Schlüssel (`data/vapid_private.pem`) ist dann neu.
+
 ## Einstellungen
 
 Die Datei `~/kalorien/.env` auf dem Pi (nach Änderungen: `sudo systemctl restart kalorien`):
@@ -279,6 +302,7 @@ Die Datei `~/kalorien/.env` auf dem Pi (nach Änderungen: `sudo systemctl restar
 | `KALORIEN_BACKUP_DIR` | Ordner für die nächtliche Sicherung, z. B. auf einem USB-Stick (Standard: `data/backups`) |
 | `KALORIEN_BACKUP_KEEP` | Wie viele Tagesstände der Datenbank bleiben (Standard `14`) |
 | `KALORIEN_AUTO_BACKUP` | `0` = keine nächtliche Sicherung |
+| `KALORIEN_PUSH_CONTACT` | Absender-Angabe für Mitteilungen (`mailto:…` oder `https://…`); leer = die https-Adresse der App |
 
 Modell und Gründlichkeit lassen sich bequemer in der App unter Einstellungen → *KI-Schätzung*
 umstellen. Die Auswahl dort gilt für alle Benutzer und hat Vorrang vor der `.env`.

@@ -1241,6 +1241,170 @@ async function generateReport() {
   }
 }
 
+/* ================================================================ Mitteilungen (Web Push) */
+
+const isIOS = () =>
+  /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+const isStandalone = () =>
+  window.navigator.standalone === true || window.matchMedia("(display-mode: standalone)").matches;
+const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+
+function b64urlToBytes(text) {
+  const base64 = (text + "=".repeat((4 - (text.length % 4)) % 4)).replace(/-/g, "+").replace(/_/g, "/");
+  return Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+}
+
+async function registerServiceWorker() {
+  if (!("serviceWorker" in navigator)) return null;
+  try {
+    return await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+  } catch {
+    return null;
+  }
+}
+
+async function currentSubscription() {
+  if (!pushSupported()) return null;
+  try {
+    const registration = await navigator.serviceWorker.getRegistration("/");
+    return registration ? await registration.pushManager.getSubscription() : null;
+  } catch {
+    return null;
+  }
+}
+
+async function loadPush() {
+  try {
+    state.push = await api("/api/push");
+    state.pushSub = await currentSubscription();
+  } catch {
+    state.push = null;
+  }
+  renderPush();
+}
+
+function renderPush() {
+  const info = state.push;
+  const on = $("#push-on");
+  const off = $("#push-off");
+  const test = $("#push-test");
+  on.hidden = off.hidden = test.hidden = true;
+  $("#push-details-row").hidden = true;
+  if (!info) {
+    $("#push-state").textContent = "Status konnte nicht geladen werden.";
+    return;
+  }
+  $("#push-details").checked = info.details;
+  const mine = state.pushSub && info.devices.find((d) => d.endpoint === state.pushSub.endpoint);
+  const others = info.devices.filter((d) => d !== mine);
+  let text;
+  if (!info.available) {
+    text = "Auf dem Pi fehlt noch ein Paket für Mitteilungen – bitte das Update einspielen.";
+  } else if (!pushSupported()) {
+    text =
+      isIOS() && !isStandalone()
+        ? "Auf dem iPhone gehen Mitteilungen nur, wenn die App vom Home-Bildschirm geöffnet wird: in Safari " +
+          "Teilen → „Zum Home-Bildschirm“, dann über das neue Symbol öffnen und hier einschalten."
+        : "Dieser Browser kann keine Mitteilungen empfangen.";
+  } else if (Notification.permission === "denied") {
+    text =
+      "Mitteilungen sind für diese App ausgeschaltet. Wieder erlauben: iPhone-Einstellungen → Mitteilungen → " +
+      "Kalorien (bzw. in den Website-Einstellungen des Browsers).";
+  } else if (mine) {
+    text = "✓ Auf diesem Gerät eingeschaltet.";
+    if (mine.last_error) text += ` Letzter Versuch ging schief (${mine.last_error}) – am besten aus- und wieder einschalten.`;
+    off.hidden = false;
+  } else {
+    text = "Auf diesem Gerät noch aus.";
+    on.hidden = false;
+  }
+  if (others.length) text += ` Eingeschaltet auf: ${others.map((d) => d.device || "Gerät").join(", ")}.`;
+  test.hidden = !info.available || info.devices.length === 0;
+  $("#push-details-row").hidden = info.devices.length === 0;
+  $("#push-state").textContent = text;
+}
+
+async function onPushOn() {
+  const info = state.push;
+  if (!info || !info.public_key) return;
+  const button = $("#push-on");
+  button.disabled = true;
+  try {
+    // Die Erlaubnis-Abfrage muss direkt auf den Tipp folgen (iOS)
+    const permission = await Notification.requestPermission();
+    if (permission !== "granted") {
+      toast("Mitteilungen wurden nicht erlaubt.", true);
+      renderPush();
+      return;
+    }
+    const registration = (await navigator.serviceWorker.getRegistration("/")) || (await registerServiceWorker());
+    if (!registration) throw new Error("Der Hintergrunddienst der App ließ sich nicht starten.");
+    await navigator.serviceWorker.ready;
+    let sub = await registration.pushManager.getSubscription();
+    const key = b64urlToBytes(info.public_key);
+    const usedKey = sub && sub.options && sub.options.applicationServerKey;
+    if (sub && usedKey && new Uint8Array(usedKey).join() !== key.join()) {
+      await sub.unsubscribe(); // mit einem alten Schlüssel des Pi angemeldet
+      sub = null;
+    }
+    if (!sub) sub = await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+    state.push = await api("/api/push/subscribe", { method: "POST", json: sub.toJSON() });
+    state.pushSub = sub;
+    renderPush();
+    toast("Mitteilungen eingeschaltet – probier „Testmitteilung senden“");
+  } catch (err) {
+    toast(err.message || "Einschalten hat nicht geklappt.", true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function onPushOff() {
+  try {
+    const sub = state.pushSub || (await currentSubscription());
+    if (sub) {
+      const endpoint = sub.endpoint;
+      await sub.unsubscribe().catch(() => {});
+      state.push = await api("/api/push/unsubscribe", { method: "POST", json: { endpoint } });
+    }
+    state.pushSub = null;
+    renderPush();
+    toast("Mitteilungen auf diesem Gerät ausgeschaltet");
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function onPushTest() {
+  const button = $("#push-test");
+  button.disabled = true;
+  try {
+    const r = await api("/api/push/test", { method: "POST" });
+    if (r.sent) toast(`Testmitteilung an ${r.sent} ${r.sent === 1 ? "Gerät" : "Geräte"} geschickt`);
+    else toast(r.errors[0] || "Kein Gerät erreicht – bitte auf dem Handy neu einschalten.", true);
+    await loadPush();
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function onPushDetails() {
+  try {
+    state.push = await api("/api/push", { method: "PUT", json: { details: $("#push-details").checked } });
+    renderPush();
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+/* Aus einer Mitteilung geöffnet: /?woche=JJJJ-MM-TT zeigt den Wochenbericht */
+function openFromUrl(url) {
+  const week = new URL(url, location.href).searchParams.get("woche");
+  if (week && /^\d{4}-\d{2}-\d{2}$/.test(week)) goToWeek(week);
+}
+
 function goToWeek(monday) {
   state.week = monday;
   showView("week");
@@ -1251,6 +1415,7 @@ function goToWeek(monday) {
 /* ================================================================ Einstellungen */
 
 function openSettings() {
+  loadPush();
   $("#settings-user").textContent = `Angemeldet als ${state.me.username}`;
   $("#set-name").value = state.me.display_name;
   $("#set-goal").value = state.me.daily_goal;
@@ -1718,6 +1883,15 @@ function bindEvents() {
   $("#token-url-copy").addEventListener("click", () => copyText($("#token-url")));
   $("#ai-model").addEventListener("change", updateModelHint);
   $("#btn-logout").addEventListener("click", logout);
+  $("#push-on").addEventListener("click", onPushOn);
+  $("#push-off").addEventListener("click", onPushOff);
+  $("#push-test").addEventListener("click", onPushTest);
+  $("#push-details").addEventListener("change", onPushDetails);
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.addEventListener("message", (event) => {
+      if (event.data && event.data.type === "open") openFromUrl(event.data.url);
+    });
+  }
 
   // Schließen-Knöpfe, Klick neben den Dialog, und kein Schließen während die KI arbeitet
   $$("dialog").forEach((dialog) => {
@@ -1758,7 +1932,13 @@ async function init() {
   renderMe();
   loadDay();
   loadHousehold();
-  if (state.me.unread_report) toast("📊 Dein Wochenbericht ist da – siehe „Woche“");
+  registerServiceWorker();
+  if (new URLSearchParams(location.search).has("woche")) {
+    openFromUrl(location.href);
+    history.replaceState(null, "", "/");
+  } else if (state.me.unread_report) {
+    toast("📊 Dein Wochenbericht ist da – siehe „Woche“");
+  }
 }
 
 init();

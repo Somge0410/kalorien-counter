@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import ai, auth, backup, config, db, energy, health, images, products, reports
+from . import ai, auth, backup, config, db, energy, health, images, products, push, reports
 
 log = logging.getLogger("kalorien")
 
@@ -289,6 +289,122 @@ def require_owner(conn: sqlite3.Connection, user: sqlite3.Row) -> None:
 
 def person_name(row: sqlite3.Row) -> str:
     return row["display_name"] or row["username"]
+
+
+# ---------------------------------------------------------------- Mitteilungen (Web Push)
+
+
+def push_out(conn: sqlite3.Connection, user: sqlite3.Row) -> dict:
+    devices = conn.execute(
+        "SELECT * FROM push_subscriptions WHERE user_id = ? ORDER BY id", (user["id"],)
+    ).fetchall()
+    out = {
+        "available": push.available(),
+        "public_key": None,
+        "details": bool(user["push_details"]),
+        "devices": [
+            {
+                "endpoint": d["endpoint"],
+                "device": d["device"],
+                "created_at": d["created_at"],
+                "last_ok_at": d["last_ok_at"],
+                "last_error": d["last_error"],
+            }
+            for d in devices
+        ],
+    }
+    if out["available"]:
+        try:
+            out["public_key"] = push.public_key()
+        except push.PushError:
+            out["available"] = False
+    return out
+
+
+@app.get("/api/push")
+def get_push(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    return push_out(conn, user)
+
+
+class PushKeys(BaseModel):
+    p256dh: str = Field(max_length=200)
+    auth: str = Field(max_length=100)
+
+
+class PushSubscribeIn(BaseModel):
+    endpoint: str = Field(max_length=1000)
+    keys: PushKeys
+
+
+@app.post("/api/push/subscribe")
+def push_subscribe(
+    body: PushSubscribeIn, request: Request, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    if not push.available():
+        raise HTTPException(503, "Auf dem Pi fehlen die Pakete für Mitteilungen – bitte das Update einspielen.")
+    if not push.check_endpoint(body.endpoint):
+        raise HTTPException(400, "Unbekannter Mitteilungsdienst.")
+    if not push.check_keys(body.keys.p256dh, body.keys.auth):
+        raise HTTPException(400, "Ungültige Schlüssel vom Gerät.")
+    # Ein Gerät gehört dem, der gerade angemeldet ist (z. B. nach Benutzerwechsel)
+    conn.execute(
+        """INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, device, created_at)
+           VALUES (?, ?, ?, ?, ?, ?)
+           ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh,
+               auth = excluded.auth, device = excluded.device, last_error = NULL""",
+        (
+            user["id"],
+            body.endpoint,
+            body.keys.p256dh,
+            body.keys.auth,
+            push.device_label(request.headers.get("user-agent", "")),
+            now_local(),
+        ),
+    )
+    push.remember_origin(conn, request.headers.get("origin"))
+    conn.commit()
+    return push_out(conn, user)
+
+
+class PushEndpointIn(BaseModel):
+    endpoint: str = Field(max_length=1000)
+
+
+@app.post("/api/push/unsubscribe")
+def push_unsubscribe(
+    body: PushEndpointIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    conn.execute("DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?", (body.endpoint, user["id"]))
+    conn.commit()
+    return push_out(conn, user)
+
+
+class PushSettingsIn(BaseModel):
+    details: bool
+
+
+@app.put("/api/push")
+def put_push(body: PushSettingsIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    conn.execute("UPDATE users SET push_details = ? WHERE id = ?", (int(body.details), user["id"]))
+    conn.commit()
+    return push_out(conn, conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
+
+
+@app.post("/api/push/test")
+def push_test(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    if not push.available():
+        raise HTTPException(503, "Auf dem Pi fehlen die Pakete für Mitteilungen – bitte das Update einspielen.")
+    if not conn.execute("SELECT 1 FROM push_subscriptions WHERE user_id = ?", (user["id"],)).fetchone():
+        raise HTTPException(400, "Noch kein Gerät für Mitteilungen eingeschaltet.")
+    result = push.send_to_user(
+        conn,
+        user["id"],
+        "🔔 Kalorien: Test",
+        "So sehen die Mitteilungen aus – montags kommt hier der Wochenbericht.",
+        url="/",
+        tag="test",
+    )
+    return result
 
 
 @app.get("/api/household")
@@ -1079,6 +1195,16 @@ def index(request: Request):
     if request.session.get("uid") is None:
         return RedirectResponse("/login", status_code=303)
     return FileResponse(config.STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
+
+
+@app.get("/sw.js", include_in_schema=False)
+def service_worker():
+    """Service Worker für Mitteilungen – muss unter / liegen, damit er für die ganze App gilt."""
+    return FileResponse(
+        config.STATIC_DIR / "sw.js",
+        media_type="text/javascript",
+        headers={"Cache-Control": "no-cache", "Service-Worker-Allowed": "/"},
+    )
 
 
 @app.get("/login", include_in_schema=False)

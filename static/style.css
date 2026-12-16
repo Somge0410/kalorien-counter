@@ -723,3 +723,7 @@ dialog.sheet:has(.busy:not([hidden])) { overflow: hidden; }
 .share-label { font-size: 0.9rem; color: var(--muted); }
 .share-portion .hint { margin: 0; }
 .note p { white-space: pre-line; }
+
+/* Mitteilungen */
+.check { display: flex; align-items: center; gap: 10px; margin: 6px 0; font-size: 0.95rem; cursor: pointer; }
+.check input { width: 20px; height: 20px; accent-color: var(--accent); flex: none; }
