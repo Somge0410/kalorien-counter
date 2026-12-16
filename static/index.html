@@ -88,6 +88,11 @@
     <form id="form-add" novalidate>
       <h2 tabindex="-1" autofocus>Mahlzeit erfassen</h2>
 
+      <div class="quick" id="add-quick" hidden>
+        <span class="quick-title">Nochmal essen – ein Tipp genügt</span>
+        <div class="quick-list" id="add-quick-list"></div>
+      </div>
+
       <label class="photo-pick" id="photo-pick">
         <input type="file" id="add-photo" accept="image/*" hidden>
         <img id="add-preview" alt="Vorschau" hidden>
@@ -239,6 +244,19 @@
         Gilt für alle Benutzer; bisherige Einträge behalten ihre Schätzung.</p>
       <div class="stack"><button type="submit" class="btn secondary">KI-Einstellung speichern</button></div>
     </form>
+
+    <div class="block" id="backup-block" hidden>
+      <h3 class="block-title">Datensicherung</h3>
+      <p class="hint" id="backup-state">…</p>
+      <p class="hint warn-text" id="backup-warn" hidden>Der Sicherungsordner liegt auf derselben SD-Karte wie die
+        App. Gegen einen Defekt der Karte hilft das nicht: Lade ab und zu die ZIP-Datei herunter (z. B. in
+        „Dateien“ auf dem iPhone) oder richte einen USB-Stick ein – siehe Anleitung.</p>
+      <div class="stack">
+        <button type="button" class="btn secondary" id="backup-now">Jetzt sichern</button>
+        <a class="btn secondary" href="/api/backup.zip" download id="backup-download">Sicherung herunterladen (ZIP)</a>
+      </div>
+      <p class="hint">Die ZIP-Datei enthält alle Einträge und Fotos aller Benutzer.</p>
+    </div>
 
     <details class="block">
       <summary>Passwort ändern</summary>

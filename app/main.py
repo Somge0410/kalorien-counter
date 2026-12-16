@@ -14,9 +14,10 @@ from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Upload
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import ai, auth, config, db, energy, health, images, reports
+from . import ai, auth, backup, config, db, energy, health, images, reports
 
 log = logging.getLogger("kalorien")
 
@@ -24,21 +25,26 @@ MEAL_TYPES = ("fruehstueck", "mittag", "abend", "snack")
 TIME_FORMAT = "%Y-%m-%dT%H:%M"
 
 
-async def report_scheduler() -> None:
-    """Prüft stündlich, ob Wochenberichte fällig sind (montags ab 6 Uhr für die Vorwoche)."""
+async def background_jobs() -> None:
+    """Prüft stündlich, ob etwas fällig ist: die nächtliche Sicherung (ab 3 Uhr) und
+    die Wochenberichte (montags ab 6 Uhr für die Vorwoche)."""
+    jobs = [(backup.run_due, "der Datensicherung")]
+    if config.AUTO_REPORTS:
+        jobs.append((reports.run_due, "den Wochenberichten"))
     await asyncio.sleep(60)
     while True:
-        try:
-            await asyncio.to_thread(reports.run_due)
-        except Exception:
-            log.exception("Fehler beim Erstellen der Wochenberichte")
+        for job, name in jobs:
+            try:
+                await asyncio.to_thread(job)
+            except Exception:
+                log.exception("Fehler bei %s", name)
         await asyncio.sleep(3600)
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     db.init()
-    task = asyncio.create_task(report_scheduler()) if config.AUTO_REPORTS else None
+    task = asyncio.create_task(background_jobs()) if (config.AUTO_REPORTS or config.AUTO_BACKUP) else None
     yield
     if task:
         task.cancel()
@@ -263,7 +269,18 @@ def me_out(conn: sqlite3.Connection, user: sqlite3.Row) -> dict:
         "weight_kg": health.latest_weight(conn, user["id"]),
         "has_health_token": bool(user["health_token_hash"]),
         "unread_report": unread["week_start"] if unread else None,
+        "is_owner": is_owner(conn, user),
     }
+
+
+def is_owner(conn: sqlite3.Connection, user: sqlite3.Row) -> bool:
+    """Der zuerst angelegte Benutzer verwaltet die Datensicherung (sie enthält die Daten aller)."""
+    return user["id"] == conn.execute("SELECT MIN(id) FROM users").fetchone()[0]
+
+
+def require_owner(conn: sqlite3.Connection, user: sqlite3.Row) -> None:
+    if not is_owner(conn, user):
+        raise HTTPException(403, "Die Datensicherung verwaltet der zuerst angelegte Benutzer.")
 
 
 @app.get("/api/me")
@@ -462,6 +479,73 @@ def reanalyze_meal(
         meal = get_meal(conn, meal_id, user["id"])
     run_analysis(conn, meal)
     return meal_out(get_meal(conn, meal_id, user["id"]))
+
+
+class RepeatIn(BaseModel):
+    eaten_at: str | None = None
+    meal_type: str | None = None
+
+
+@app.post("/api/meals/{meal_id}/repeat")
+def repeat_meal(
+    meal_id: int, body: RepeatIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    """„Nochmal essen“: übernimmt Gericht, Kalorien und Nährwerte ohne neue KI-Schätzung."""
+    source = get_meal(conn, meal_id, user["id"])
+    if source["status"] != "ok" or source["kcal"] is None:
+        raise HTTPException(400, "Diese Mahlzeit hat noch keine Kalorien – bitte erst schätzen lassen.")
+    eaten_at = parse_time(body.eaten_at) if body.eaten_at else now_local()
+    if eaten_at is None:
+        raise HTTPException(400, "Ungültiger Zeitpunkt.")
+    meal_type = body.meal_type if body.meal_type in MEAL_TYPES else guess_meal_type(eaten_at)
+    image_file = images.copy(source["image_file"])
+    cur = conn.execute(
+        """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, is_food,
+                              dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
+                              confidence, items_json, ai_notes, ai_model)
+           SELECT user_id, ?, ?, description, ?, 'ok', is_food,
+                  dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
+                  confidence, items_json, ai_notes, ai_model
+           FROM meals WHERE id = ?""",
+        (eaten_at, meal_type, image_file, meal_id),
+    )
+    conn.commit()
+    return meal_out(get_meal(conn, cur.lastrowid, user["id"]))
+
+
+@app.get("/api/meals/frequent")
+def frequent_meals(limit: int = 8, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Was in den letzten 90 Tagen am häufigsten (und zuletzt) gegessen wurde – für „Schnell eintragen“."""
+    now = now_local()
+    since = (datetime.now() - timedelta(days=90)).strftime(TIME_FORMAT)
+    groups = conn.execute(
+        """SELECT lower(trim(dish_name)) AS dish, COUNT(*) AS times, MAX(eaten_at) AS last
+           FROM meals
+           WHERE user_id = ? AND status = 'ok' AND kcal IS NOT NULL AND is_food IS NOT 0
+             AND trim(coalesce(dish_name, '')) != '' AND eaten_at >= ? AND eaten_at <= ?
+           GROUP BY dish ORDER BY times DESC, last DESC LIMIT ?""",
+        (user["id"], since, now, max(1, min(limit, 20))),
+    ).fetchall()
+    result = []
+    for group in groups:
+        latest = conn.execute(
+            """SELECT * FROM meals WHERE user_id = ? AND status = 'ok' AND lower(trim(dish_name)) = ?
+               AND eaten_at <= ? ORDER BY eaten_at DESC, id DESC LIMIT 1""",
+            (user["id"], group["dish"], now),
+        ).fetchone()
+        meal = meal_out(latest)
+        result.append(
+            {
+                "id": meal["id"],
+                "dish_name": meal["dish_name"],
+                "kcal": meal["kcal"],
+                "meal_type": meal["meal_type"],
+                "eaten_at": meal["eaten_at"],
+                "thumb_url": meal["thumb_url"],
+                "times": group["times"],
+            }
+        )
+    return result
 
 
 @app.delete("/api/meals/{meal_id}")
@@ -686,6 +770,37 @@ def export_csv(user=Depends(current_user), conn: sqlite3.Connection = Depends(db
         buf.getvalue(),
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+# ---------------------------------------------------------------- Datensicherung
+
+
+@app.get("/api/backup")
+def backup_status(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    require_owner(conn, user)
+    return backup.status()
+
+
+@app.post("/api/backup")
+def backup_now(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    require_owner(conn, user)
+    try:
+        backup.create()
+    except backup.BackupError as exc:
+        raise HTTPException(500, str(exc)) from None
+    return backup.status()
+
+
+@app.get("/api/backup.zip")
+def backup_download(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    require_owner(conn, user)
+    archive = backup.build_zip()
+    return FileResponse(
+        archive,
+        media_type="application/zip",
+        filename=f"kalorien-sicherung-{date.today().isoformat()}.zip",
+        background=BackgroundTask(archive.unlink, missing_ok=True),
     )
 
 

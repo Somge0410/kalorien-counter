@@ -4,6 +4,7 @@
     python manage.py passwd NAME     Passwort zurücksetzen
     python manage.py list-users      Alle Benutzer anzeigen
     python manage.py delete-user NAME  Benutzer samt Einträgen löschen
+    python manage.py backup          Jetzt eine Datensicherung erstellen
 """
 
 import argparse
@@ -11,7 +12,7 @@ import getpass
 import re
 import sys
 
-from app import auth, db, images
+from app import auth, backup, config, db, images
 
 USERNAME_RE = re.compile(r"^[a-z0-9._-]{2,30}$")
 
@@ -101,6 +102,15 @@ def delete_user(args) -> None:
     print("Gelöscht.")
 
 
+def make_backup(_args) -> None:
+    try:
+        target = backup.create()
+    except backup.BackupError as exc:
+        sys.exit(str(exc))
+    print(f"Gesichert: {target}")
+    print(f"Fotos: {target.parent / 'images'}  ·  es bleiben die neuesten {config.BACKUP_KEEP} Stände")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Kalorien-Tagebuch: Benutzerverwaltung")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -114,6 +124,7 @@ def main() -> None:
     p = sub.add_parser("delete-user", help="Benutzer samt Daten löschen")
     p.add_argument("username")
     p.set_defaults(func=delete_user)
+    sub.add_parser("backup", help="Jetzt eine Datensicherung erstellen").set_defaults(func=make_backup)
 
     args = parser.parse_args()
     db.init()

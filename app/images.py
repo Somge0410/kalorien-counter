@@ -2,6 +2,7 @@
 
 import io
 import math
+import shutil
 import uuid
 
 from PIL import Image, ImageOps
@@ -64,6 +65,18 @@ def save_upload(data: bytes) -> str:
 
 def thumb_name(image_file: str) -> str:
     return image_file.replace(".jpg", "_t.jpg")
+
+
+def copy(image_file: str | None) -> str | None:
+    """Kopiert ein Foto samt Vorschaubild (für „Nochmal essen“) und gibt den neuen Namen zurück."""
+    if not image_file or not (config.IMAGE_DIR / image_file).is_file():
+        return None
+    stem = uuid.uuid4().hex
+    shutil.copyfile(config.IMAGE_DIR / image_file, config.IMAGE_DIR / f"{stem}.jpg")
+    thumb = config.IMAGE_DIR / thumb_name(image_file)
+    if thumb.is_file():
+        shutil.copyfile(thumb, config.IMAGE_DIR / f"{stem}_t.jpg")
+    return f"{stem}.jpg"
 
 
 def delete(image_file: str | None) -> None:

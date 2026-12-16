@@ -7,12 +7,14 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 📷 Foto aufnehmen oder aus der Galerie wählen, optional Beschreibung („halbe Portion“, „mit Hafermilch“)
 - 🔢 Schätzung mit Kalorien, Spanne, Eiweiß/Kohlenhydraten/Fett und den einzelnen Bestandteilen
 - ✏️ Werte korrigieren oder mit einem Hinweis neu schätzen lassen
+- 🔁 Häufige Gerichte mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten
 - 📅 Tagesansicht mit Kalorienziel, Verlauf der letzten 30 Tage, CSV-Export für Excel
 - 🗓️ Essen für jeden Tag eintragen – auch nachträglich oder im Voraus (geplante Mahlzeiten)
 - 🔥 Kalorienverbrauch und -bilanz pro Tag, Aktivität aus Apple Health per Kurzbefehl (oder von Hand)
 - 📊 Wöchentlicher KI-Bericht: Wie gesund war die Woche, was reduzieren, was fehlte – plus
   geschätzte Gewichtsveränderung
 - 👥 Mehrere Benutzer mit eigenem Login – jeder sieht nur seine eigenen Einträge
+- 💾 Automatische Datensicherung jede Nacht, dazu Download als ZIP
 - 📱 Läuft im Handy-Browser und lässt sich wie eine App auf den Homescreen legen
 
 ## Was du brauchst
@@ -130,6 +132,7 @@ Auf dem Pi im Ordner `~/kalorien`:
 .venv/bin/python manage.py passwd NAME       # Passwort zurücksetzen
 .venv/bin/python manage.py list-users        # Benutzer anzeigen
 .venv/bin/python manage.py delete-user NAME  # Benutzer samt Einträgen löschen
+.venv/bin/python manage.py backup            # jetzt eine Datensicherung erstellen
 ```
 
 Kalorienziel, Anzeigename und Passwort kann jeder auch selbst in der App ändern
@@ -170,13 +173,13 @@ dafür über die Tailscale-Adresse (`https://…ts.net`), dann zeigt sie gleich 
 **2. Kurzbefehl bauen:** App *Kurzbefehle* → **+** → Name z. B. „Health an Kalorien“. Dann diese
 Aktionen hinzufügen (über die Suche unten, z. B. „Health“ eintippen):
 
-1. **Health-Beispiele suchen** (engl. *Find Health Samples*): Typ **Aktive Energie**,
+1. **Health-Messungen suchen** (engl. *Find Health Samples*): Typ **Aktive Energie**,
    Filter **Startdatum ist heute**, **Gruppieren nach: Tag**.
-2. **Statistik berechnen** (*Calculate Statistics*): **Summe** von „Health-Beispiele“.
-3. Noch einmal **Health-Beispiele suchen**: Typ **Schritte**, **Startdatum ist heute**,
+2. **Statistik berechnen** (*Calculate Statistics*): **Summe**.
+3. Noch einmal **Health-Messungen suchen**: Typ **Schritte**, **Startdatum ist heute**,
    **Gruppieren nach: Tag**.
 4. **Statistik berechnen**: **Summe**.
-5. Noch einmal **Health-Beispiele suchen**: Typ **Gewicht**, **Startdatum ist heute**.
+5. Noch einmal **Health-Messungen suchen**: Typ **Gewicht**, **Startdatum ist heute**.
 6. **Statistik berechnen**: **Durchschnitt**.
 7. **Inhalte von URL abrufen** (*Get Contents of URL*):
    - URL: die Adresse aus der App, z. B. `https://pi5.tailXXXX.ts.net/api/health/import`
@@ -196,6 +199,9 @@ Einmal mit ▶︎ testen. Beim ersten Mal fragt das iPhone, ob der Kurzbefehl He
 Gut zu wissen:
 
 - Tailscale muss auf dem iPhone verbunden sein, sonst erreicht der Kurzbefehl den Pi nicht.
+- „Gruppieren nach: Tag“ liefert die Tagessumme wie in der Health-App. Sind die Werte in der
+  Kalorien-App etwa doppelt so hoch wie in Health (iPhone und Apple Watch zählen beide), bei
+  „Health-Messungen suchen“ zusätzlich den Filter **Quelle ist** *Apple Watch* setzen.
 - Ist das iPhone im Moment der Automation gesperrt, gibt iOS die Health-Daten manchmal nicht
   heraus. Dann kommen leere Werte an, und die App ignoriert sie (es wird nichts überschrieben).
   Den Kurzbefehl einfach später von Hand starten – jeder Lauf ersetzt die Werte von heute.
@@ -226,6 +232,9 @@ Die Datei `~/kalorien/.env` auf dem Pi (nach Änderungen: `sudo systemctl restar
 | `KALORIEN_EFFORT` | Start-Gründlichkeit: `low`, `medium` (Standard), `high` |
 | `KALORIEN_HTTPS_ONLY` | `1`, wenn die App nur über HTTPS (z. B. Tailscale) aufgerufen wird |
 | `KALORIEN_AUTO_REPORTS` | `0` = Wochenberichte nur auf Knopfdruck (Standard `1`: montags automatisch) |
+| `KALORIEN_BACKUP_DIR` | Ordner für die nächtliche Sicherung, z. B. auf einem USB-Stick (Standard: `data/backups`) |
+| `KALORIEN_BACKUP_KEEP` | Wie viele Tagesstände der Datenbank bleiben (Standard `14`) |
+| `KALORIEN_AUTO_BACKUP` | `0` = keine nächtliche Sicherung |
 
 Modell und Gründlichkeit lassen sich bequemer in der App unter Einstellungen → *KI-Schätzung*
 umstellen. Die Auswahl dort gilt für alle Benutzer und hat Vorrang vor der `.env`.
@@ -253,12 +262,47 @@ gibt, zeigt `git log --oneline` – oder die Commit-Liste auf GitHub.
 
 ## Datensicherung
 
-Alle Daten liegen in `~/kalorien/data/` (Datenbank `kalorien.db` und der Ordner `images/`
-mit den Fotos). Sicherung:
+Alle Daten liegen in `~/kalorien/data/`: die Datenbank `kalorien.db` und der Ordner `images/`
+mit den Fotos. Die App sichert sie **jede Nacht ab 3 Uhr** von selbst:
+
+- Datenbank: eine Kopie pro Tag (`kalorien-JJJJ-MM-TT.db`), die neuesten 14 bleiben
+- Fotos: werden in den Unterordner `images/` kopiert und dort nicht gelöscht
+
+Den Stand siehst du in der App unter Einstellungen → *Datensicherung* (nur beim zuerst
+angelegten Benutzer). Dort gibt es auch **„Jetzt sichern“** und **„Sicherung herunterladen“**:
+eine ZIP-Datei mit allen Einträgen und Fotos aller Benutzer.
+
+**Wichtig:** Ohne weitere Einstellung landet die Sicherung in `~/kalorien/data/backups` – also
+auf derselben SD-Karte. Das schützt vor versehentlichem Löschen, aber nicht vor einer kaputten
+Karte. Dafür gibt es zwei Wege:
+
+**A) Ab und zu die ZIP-Datei herunterladen** – z. B. einmal im Monat auf dem iPhone in „Dateien“
+(iCloud Drive) oder auf dem PC speichern. Kein Aufwand am Pi.
+
+**B) Automatisch auf einen USB-Stick sichern.** Stick einstecken, dann auf dem Pi:
+
+```bash
+lsblk -f                                   # Stick finden, z. B. sda1 mit UUID 1234-ABCD
+sudo mkdir -p /mnt/sicherung
+echo 'UUID=1234-ABCD /mnt/sicherung auto defaults,nofail,uid=aaron_elgin,gid=aaron_elgin 0 0' | sudo tee -a /etc/fstab
+sudo mount -a
+mkdir -p /mnt/sicherung/kalorien
+echo 'KALORIEN_BACKUP_DIR=/mnt/sicherung/kalorien' >> ~/kalorien/.env
+sudo systemctl restart kalorien
+cd ~/kalorien && .venv/bin/python manage.py backup   # gleich einmal testen
+```
+
+UUID und Benutzername (`aaron_elgin`) durch deine ersetzen. `nofail` sorgt dafür, dass der Pi
+auch ohne Stick startet. Fehlt der Ordner auf dem Stick (Stick nicht eingesteckt), sichert die App
+**nicht** heimlich auf die SD-Karte, sondern zeigt in den Einstellungen eine Warnung.
+
+**Wiederherstellen** (aus einer Sicherung oder der entpackten ZIP-Datei):
 
 ```bash
 sudo systemctl stop kalorien
-tar -czf ~/kalorien-backup-$(date +%F).tgz -C ~/kalorien data
+cp /mnt/sicherung/kalorien/kalorien-2026-12-16.db ~/kalorien/data/kalorien.db
+rm -f ~/kalorien/data/kalorien.db-wal ~/kalorien/data/kalorien.db-shm
+cp -n /mnt/sicherung/kalorien/images/* ~/kalorien/data/images/
 sudo systemctl start kalorien
 ```
 
@@ -303,6 +347,7 @@ app/ai.py        Kalorienschätzung und Wochenbericht mit Claude (Prompts + stru
 app/energy.py    Verbrauch, Kalorienbilanz und geschätzte Gewichtsveränderung
 app/health.py    Aktivitätsdaten speichern, Daten vom Health-Kurzbefehl einlesen
 app/reports.py   Wochenberichte erstellen (auch automatisch montags)
+app/backup.py    Nächtliche Datensicherung und ZIP-Download
 app/images.py    Fotos drehen, verkleinern, Metadaten entfernen
 app/db.py        SQLite-Datenbank
 app/auth.py      Passwort-Hashing, Schutz vor Passwort-Raten

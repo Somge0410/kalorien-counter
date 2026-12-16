@@ -39,6 +39,13 @@ FAKE_AI = os.environ.get("KALORIEN_FAKE_AI") == "1"
 # Wochenberichte montags automatisch erstellen (0 = nur auf Knopfdruck in der App)
 AUTO_REPORTS = os.environ.get("KALORIEN_AUTO_REPORTS", "1") != "0"
 
+# Datensicherung: jede Nacht Datenbank + Fotos kopieren (0 = aus). Ordner leer = data/backups
+AUTO_BACKUP = os.environ.get("KALORIEN_AUTO_BACKUP", "1") != "0"
+_backup_dir = os.environ.get("KALORIEN_BACKUP_DIR", "").strip()
+BACKUP_DIR = Path(_backup_dir).expanduser().resolve() if _backup_dir else DATA_DIR / "backups"
+BACKUP_DIR_CUSTOM = bool(_backup_dir)
+BACKUP_KEEP = max(1, int(os.environ.get("KALORIEN_BACKUP_KEEP", "").strip() or 14))
+
 # Auf 1 setzen, wenn die Seite ausschließlich über HTTPS erreichbar ist (z. B. via Tailscale).
 HTTPS_ONLY = os.environ.get("KALORIEN_HTTPS_ONLY") == "1"
 

@@ -153,6 +153,8 @@ const state = {
   dayRequest: 0,
   addPhoto: null,
   addPreviewUrl: null,
+  addTouched: false,
+  quickRequest: 0,
   currentMeal: null,
   dayData: null,
   week: null,
@@ -359,8 +361,64 @@ function openAddDialog() {
   $("#add-time").value = time;
   const type = guessMealType(time);
   $$('input[name="meal_type"]').forEach((r) => (r.checked = r.value === type));
+  state.addTouched = false;
   setBusy($("#dlg-add"), $("#add-busy"), false);
   $("#dlg-add").showModal();
+  loadQuick();
+}
+
+/* „Nochmal essen“: häufige Gerichte mit einem Tipp eintragen, ohne neue KI-Schätzung */
+async function loadQuick() {
+  const requestId = ++state.quickRequest;
+  let items = [];
+  try {
+    items = await api("/api/meals/frequent");
+  } catch {
+    items = [];
+  }
+  if (requestId !== state.quickRequest) return;
+  state.quickItems = new Map(items.map((item) => [item.id, item]));
+  $("#add-quick").hidden = items.length === 0;
+  $("#add-quick-list").innerHTML = items
+    .map((item) => {
+      const thumb = item.thumb_url
+        ? `<img src="${esc(item.thumb_url)}" alt="" loading="lazy">`
+        : `<span aria-hidden="true">${MEAL_ICONS[item.meal_type] || "🍽️"}</span>`;
+      const times = item.times > 1 ? ` · ${item.times}×` : "";
+      return `
+        <button type="button" class="quick-item" data-id="${item.id}">
+          <span class="quick-thumb">${thumb}</span>
+          <span class="quick-name">${esc(item.dish_name)}</span>
+          <span class="quick-kcal">${fmt(item.kcal)} kcal${times}</span>
+        </button>`;
+    })
+    .join("");
+}
+
+async function onQuickClick(event) {
+  const button = event.target.closest(".quick-item");
+  const item = button && state.quickItems && state.quickItems.get(Number(button.dataset.id));
+  if (!item) return;
+  const time = $("#add-time").value || nowLocal();
+  const day = time.slice(0, 10);
+  let payload;
+  if (!state.addTouched && day !== todayStr()) {
+    // Anderer Tag und nichts angepasst: zur gewohnten Uhrzeit und als dieselbe Mahlzeit
+    payload = { eaten_at: `${day}T${item.eaten_at.slice(11, 16)}`, meal_type: item.meal_type };
+  } else {
+    payload = { eaten_at: time, meal_type: ($('input[name="meal_type"]:checked') || {}).value };
+  }
+  $$(".quick-item").forEach((b) => (b.disabled = true));
+  try {
+    const meal = await api(`/api/meals/${item.id}/repeat`, { method: "POST", json: payload });
+    $("#dlg-add").close();
+    goToDay(meal.eaten_at.slice(0, 10));
+    toast(`${mealTitle(meal)} eingetragen (${fmt(meal.kcal)} kcal)`);
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    $$(".quick-item").forEach((b) => (b.disabled = false));
+  }
 }
 
 async function onPhotoChosen(event) {
@@ -474,6 +532,10 @@ function renderMealDetail(meal) {
     }
     if (meal.notes) body += `<div class="note"><p>💡 ${esc(meal.notes)}</p></div>`;
     if (meal.model_label) body += `<p class="model-line">Geschätzt mit ${esc(meal.model_label)}</p>`;
+    body += `
+      <div class="detail-repeat stack">
+        <button type="button" class="btn secondary" data-action="repeat">🔁 Heute nochmal essen</button>
+      </div>`;
   }
 
   if (meal.description) {
@@ -572,6 +634,15 @@ async function onMealDetailClick(event) {
   if (!meal || !action) return;
   if (action === "retry") {
     await reanalyze(meal);
+  } else if (action === "repeat") {
+    try {
+      const copy = await api(`/api/meals/${meal.id}/repeat`, { method: "POST", json: { eaten_at: nowLocal() } });
+      $("#dlg-meal").close();
+      goToDay(copy.eaten_at.slice(0, 10));
+      toast(`${mealTitle(copy)} eingetragen (${fmt(copy.kcal)} kcal)`);
+    } catch (err) {
+      toast(err.message, true);
+    }
   } else if (action === "delete") {
     if (!confirm("Diese Mahlzeit wirklich löschen?")) return;
     try {
@@ -887,6 +958,8 @@ function openSettings() {
   $("#body-height").value = state.me.height_cm ?? "";
   $("#body-weight").value = state.me.weight_kg ?? "";
   renderTokenState();
+  $("#backup-block").hidden = !state.me.is_owner;
+  if (state.me.is_owner) loadBackup();
   $("#form-password").reset();
   $("#dlg-settings").showModal();
   loadAISettings().catch((err) => toast(err.message, true));
@@ -1003,6 +1076,49 @@ async function copyText(el) {
   }
 }
 
+async function loadBackup() {
+  $("#backup-state").textContent = "…";
+  try {
+    renderBackup(await api("/api/backup"));
+  } catch (err) {
+    $("#backup-state").textContent = err.message;
+  }
+}
+
+function renderBackup(status) {
+  let text;
+  if (status.last_at) {
+    const label = dayLabel(status.last_at.slice(0, 10));
+    const when = ["Heute", "Gestern"].includes(label) ? label.toLowerCase() : `am ${label}`;
+    text = `Letzte Sicherung ${when} um ${status.last_at.slice(11, 16)} Uhr · ${status.count} von ${status.keep} Ständen.`;
+  } else {
+    text = "Noch keine Sicherung vorhanden.";
+  }
+  text += status.enabled
+    ? ` Gesichert wird jede Nacht ab 3 Uhr nach ${status.folder}.`
+    : " Die automatische Sicherung ist ausgeschaltet.";
+  const el = $("#backup-state");
+  el.textContent = text;
+  if (status.error) {
+    el.innerHTML = `${esc(text)}<br><b class="warn-text">⚠️ ${esc(status.error)}</b>`;
+  }
+  $("#backup-warn").hidden = status.custom_folder;
+}
+
+async function onBackupNow() {
+  const button = $("#backup-now");
+  button.disabled = true;
+  try {
+    renderBackup(await api("/api/backup", { method: "POST" }));
+    toast("Gesichert");
+  } catch (err) {
+    toast(err.message, true);
+    loadBackup();
+  } finally {
+    button.disabled = false;
+  }
+}
+
 async function onPasswordSubmit(event) {
   event.preventDefault();
   const current = $("#pw-current").value;
@@ -1114,6 +1230,10 @@ function bindEvents() {
 
   $("#fab").addEventListener("click", openAddDialog);
   $("#add-photo").addEventListener("change", onPhotoChosen);
+  $("#add-quick-list").addEventListener("click", onQuickClick);
+  $("#add-time").addEventListener("input", () => (state.addTouched = true));
+  $$('input[name="meal_type"]').forEach((r) => r.addEventListener("change", () => (state.addTouched = true)));
+  $("#backup-now").addEventListener("click", onBackupNow);
   $("#form-add").addEventListener("submit", onAddSubmit);
 
   $("#meal-detail").addEventListener("submit", onMealDetailSubmit);
