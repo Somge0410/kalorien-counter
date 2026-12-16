@@ -75,6 +75,11 @@
         <div id="history-stats" class="stat-row"></div>
         <p class="hint" id="history-energy"></p>
       </div>
+      <div class="card">
+        <h2 class="card-title">Gewicht · letzte 90 Tage</h2>
+        <div id="weight-chart" class="chart weight-chart"></div>
+        <p class="hint" id="weight-hint"></p>
+      </div>
       <ul class="history-list" id="history-list"></ul>
     </section>
   </main>
@@ -251,6 +256,7 @@
       <p class="hint">Gründlicher ist etwas genauer, dauert aber länger und kostet etwas mehr.
         Gilt für alle Benutzer; bisherige Einträge behalten ihre Schätzung.</p>
       <div class="stack"><button type="submit" class="btn secondary">KI-Einstellung speichern</button></div>
+      <div class="ai-costs" id="ai-costs" hidden></div>
     </form>
 
     <div class="block" id="backup-block" hidden>

@@ -19,6 +19,11 @@ const fmt1 = (n) => decimalFormat.format(n);
 const sign = (n) => (n > 0 ? "+" : n < 0 ? "−" : "±");
 const signed = (n) => sign(Math.round(n)) + fmt(Math.abs(n));
 const signedKg = (n) => sign(Math.round(n * 10)) + fmt1(Math.abs(n)) + " kg";
+const dollarFormat = new Intl.NumberFormat("de-DE", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const centFormat = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 1 });
+/* KI-Kosten: Anthropic rechnet in US-Dollar ab */
+const usd = (n) => `${dollarFormat.format(n ?? 0)} $`;
+const cents = (n) => `${centFormat.format(Math.max(0.1, n * 100))} Cent`;
 
 const pad = (n) => String(n).padStart(2, "0");
 const dateStr = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -542,7 +547,10 @@ function renderMealDetail(meal) {
         </tbody></table>`;
     }
     if (meal.notes) body += `<div class="note"><p>💡 ${esc(meal.notes)}</p></div>`;
-    if (meal.model_label) body += `<p class="model-line">Geschätzt mit ${esc(meal.model_label)}</p>`;
+    if (meal.model_label) {
+      const cost = meal.ai_cost_usd ? ` · KI-Kosten ca. ${cents(meal.ai_cost_usd)}` : "";
+      body += `<p class="model-line">Geschätzt mit ${esc(meal.model_label)}${cost}</p>`;
+    }
     body += `
       <div class="detail-repeat stack">
         <button type="button" class="btn secondary" data-action="repeat">🔁 Heute nochmal essen</button>
@@ -676,9 +684,101 @@ async function loadHistory() {
     renderHistoryStats(data);
     renderHistoryEnergy(data.energy);
     renderHistoryList(data);
+    renderWeight(await api("/api/weight?days=90"));
   } catch (err) {
     toast(err.message, true);
   }
+}
+
+/* Gewicht: gewogen (Punkte) und laut Kalorienbilanz (gestrichelt) */
+function renderWeight(data) {
+  const chart = $("#weight-chart");
+  const hint = $("#weight-hint");
+  if (!data.measured_count) {
+    chart.innerHTML = "";
+    hint.textContent =
+      "Noch kein Gewicht eingetragen. Trag es in der Tagesansicht ein („Aktivität eintragen“) oder schick es " +
+      "per Kurzbefehl aus Apple Health – dann siehst du hier gewogenes und berechnetes Gewicht nebeneinander.";
+    return;
+  }
+  // Erst ab dem ersten Wert zeichnen, sonst bleibt links viel leere Fläche
+  const first = data.points.findIndex((p) => p.weight != null || p.estimate != null);
+  const points = data.points.slice(Math.max(0, first));
+  const values = points.flatMap((p) => [p.weight, p.estimate]).filter((v) => v != null);
+  let low = Math.min(...values);
+  let high = Math.max(...values);
+  const pad = Math.max(0.4, (2 - (high - low)) / 2);
+  low = Math.floor((low - pad) * 2) / 2;
+  high = Math.ceil((high + pad) * 2) / 2;
+
+  const width = 300;
+  const height = 140;
+  const left = 30;
+  const top = 8;
+  const bottom = 18;
+  const plotWidth = width - left - 4;
+  const plotHeight = height - top - bottom;
+  const x = (i) => left + (points.length === 1 ? plotWidth / 2 : (i / (points.length - 1)) * plotWidth);
+  const y = (v) => top + plotHeight - ((v - low) / (high - low)) * plotHeight;
+  const path = (key) => {
+    const coords = points
+      .map((p, i) => (p[key] == null ? null : `${x(i).toFixed(1)},${y(p[key]).toFixed(1)}`))
+      .filter(Boolean);
+    return coords.length > 1 ? `<polyline points="${coords.join(" ")}"></polyline>` : "";
+  };
+  const dots = points
+    .map((p, i) =>
+      p.weight == null
+        ? ""
+        : `<circle cx="${x(i).toFixed(1)}" cy="${y(p.weight).toFixed(1)}" r="2.8">
+             <title>${shortDay(p.date)}: ${fmt1(p.weight)} kg</title></circle>`,
+    )
+    .join("");
+  const grid = [low, (low + high) / 2, high]
+    .map(
+      (v) => `
+      <line class="grid" x1="${left}" x2="${width}" y1="${y(v).toFixed(1)}" y2="${y(v).toFixed(1)}"></line>
+      <text x="${left - 4}" y="${(y(v) + 3).toFixed(1)}" text-anchor="end">${fmt1(v)}</text>`,
+    )
+    .join("");
+  const last = points.length - 1;
+  const labelIdx = [...new Set([0, Math.floor(last / 2), last])];
+  const labels = labelIdx
+    .map((i) => {
+      const anchor = last === 0 ? "middle" : i === 0 ? "start" : i === last ? "end" : "middle";
+      const text = parseDay(points[i].date).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
+      return `<text x="${x(i).toFixed(1)}" y="${height - 4}" text-anchor="${anchor}">${text}</text>`;
+    })
+    .join("");
+
+  chart.innerHTML = `
+    <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Gewicht der letzten ${data.days} Tage">
+      ${grid}
+      <g class="est-line">${path("estimate")}</g>
+      <g class="weight-line">${path("weight")}</g>
+      <g class="weight-dots">${dots}</g>
+      ${labels}
+    </svg>
+    <div class="chart-legend">
+      <span><i class="lg-weight"></i>gewogen</span>
+      ${values.length > data.measured_count ? '<span><i class="lg-est"></i>laut Kalorienbilanz</span>' : ""}
+    </div>`;
+
+  const c = data.compare;
+  let text = "";
+  if (c) {
+    const since = parseDay(c.since).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
+    text = `Seit ${since}: gewogen ${signedKg(c.measured_kg)}`;
+    text += c.estimated_kg != null ? `, laut Kalorienbilanz ${signedKg(c.estimated_kg)}.` : ".";
+    text +=
+      " Kurzfristig schwankt die Waage um 1–2 kg (Wasser). Laufen beide Linien über Wochen deutlich " +
+      "auseinander, wird wohl etwas zu wenig eingetragen oder der Verbrauch ist anders als geschätzt – " +
+      "dann das Kalorienziel anpassen.";
+  } else {
+    text = "Ab dem zweiten Wiegen siehst du hier, wie sich dein Gewicht im Vergleich zur Rechnung entwickelt.";
+  }
+  if (data.profile_missing) text += " Für die berechnete Linie fehlen noch Körperdaten (Einstellungen).";
+  hint.textContent = text;
 }
 
 function renderChart({ goal, days }) {
@@ -999,6 +1099,39 @@ function updateModelHint() {
 
 async function loadAISettings() {
   renderAISettings(await api("/api/ai-settings"));
+  renderAICosts(await api("/api/ai-costs"));
+}
+
+/* Ungefähre KI-Kosten (Listenpreis) für diesen und den letzten Monat */
+function renderAICosts(data) {
+  const box = $("#ai-costs");
+  const monthName = (key) => parseDay(`${key}-01`).toLocaleDateString("de-DE", { month: "long" });
+  const line = (m) => {
+    const parts = [];
+    if (m.meals) parts.push(`${fmt(m.meals)} ${m.meals === 1 ? "Schätzung" : "Schätzungen"}`);
+    if (m.reports) parts.push(`${fmt(m.reports)} ${m.reports === 1 ? "Wochenbericht" : "Wochenberichte"}`);
+    const mine = m.mine_usd < m.cost_usd ? ` · davon deine ${usd(m.mine_usd)}` : "";
+    return `
+      <li>
+        <span>${esc(monthName(m.month))}</span>
+        <strong>${usd(m.cost_usd)}</strong>
+        <small>${parts.join(", ") || "keine Anfragen"}${mine}</small>
+      </li>`;
+  };
+  const months = [data.this_month];
+  if (data.last_month.meals || data.last_month.reports) months.push(data.last_month);
+  const count = data.this_month.meals + data.this_month.reports;
+  const average = count ? data.this_month.cost_usd / count : null;
+  let note = data.since
+    ? `Gezählt seit ${parseDay(data.since.slice(0, 10)).toLocaleDateString("de-DE")}.`
+    : "Noch keine KI-Anfragen gezählt – ab jetzt wird mitgeschrieben.";
+  if (average) note += ` Im Schnitt ${cents(average)} pro Anfrage.`;
+  box.innerHTML = `
+    <p class="ai-costs-title">🧾 KI-Kosten (ungefähr)</p>
+    <ul>${months.map(line).join("")}</ul>
+    <p class="hint">${note} Berechnet mit dem Listenpreis des Modells in US-Dollar; die genaue Abrechnung
+      steht unter platform.claude.com.</p>`;
+  box.hidden = false;
 }
 
 async function onAISubmit(event) {

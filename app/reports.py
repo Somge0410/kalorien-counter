@@ -221,11 +221,13 @@ def generate(
         conn.commit()
 
         settings = ai.current_settings(conn)
+        report_id = get(conn, user["id"], week)["id"]
         try:
             result = ai.weekly_report(
                 diary_text(conn, user, monday, stats, now), model=settings["model"], effort=settings["effort"]
             )
         except ai.AIError as exc:
+            ai.record_usage(conn, user["id"], "report", report_id, exc.usage)
             if existing is not None and existing["report_json"]:
                 conn.execute(
                     "UPDATE reports SET status = 'ok', updated_at = ? WHERE id = ?",
@@ -242,6 +244,7 @@ def generate(
             return get(conn, user["id"], week)
 
         model = result.pop("model", None)
+        ai.record_usage(conn, user["id"], "report", report_id, result.pop("usage", None))
         conn.execute(
             """UPDATE reports SET status = 'ok', error = NULL, stats_json = ?, report_json = ?, ai_model = ?,
                       seen_at = NULL, created_at = datetime('now'), updated_at = datetime('now')

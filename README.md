@@ -10,12 +10,14 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 🔁 Häufige Gerichte mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten
 - 🎯 Kalorienziel aus dem echten Verbrauch ausrechnen lassen, Eiweißziel mit Fortschrittsbalken
 - 📅 Tagesansicht mit Kalorienziel, Verlauf der letzten 30 Tage, CSV-Export für Excel
+- ⚖️ Gewichtsverlauf: gewogenes Gewicht neben dem, was die Kalorienbilanz erwarten lässt
 - 🗓️ Essen für jeden Tag eintragen – auch nachträglich oder im Voraus (geplante Mahlzeiten)
 - 🔥 Kalorienverbrauch und -bilanz pro Tag, Aktivität aus Apple Health per Kurzbefehl (oder von Hand)
 - 📊 Wöchentlicher KI-Bericht: Wie gesund war die Woche, was reduzieren, was fehlte – plus
   geschätzte Gewichtsveränderung
 - 👥 Mehrere Benutzer mit eigenem Login – jeder sieht nur seine eigenen Einträge
 - 💾 Automatische Datensicherung jede Nacht, dazu Download als ZIP
+- 💶 Ungefähre KI-Kosten pro Monat und pro Mahlzeit
 - 📱 Läuft im Handy-Browser und lässt sich wie eine App auf den Homescreen legen
 
 ## Was du brauchst
@@ -49,7 +51,10 @@ einem claude.ai-Abo; abgerechnet wird über vorab gekauftes Guthaben.
    angezeigt – direkt kopieren. Das Installationsskript fragt danach; später ändern geht in
    `~/kalorien/.env` (danach `sudo systemctl restart kalorien`).
 5. **Kosten im Blick:** [platform.claude.com/spending/api-usage](https://platform.claude.com/spending/api-usage)
-   zeigt den tatsächlichen Verbrauch.
+   zeigt den tatsächlichen Verbrauch. Eine ungefähre Übersicht steht auch in der App unter
+   Einstellungen → *KI-Schätzung* (dieser und letzter Monat, beide Benutzer zusammen und die
+   eigenen), die Kosten einer einzelnen Schätzung unten in der Mahlzeit. Gerechnet wird mit dem
+   Listenpreis des Modells; gezählt wird ab dem Update, das diese Anzeige gebracht hat.
 
 ## Installation
 
@@ -157,6 +162,12 @@ So wird gerechnet:
 
 Das sind Schätzungen. Kurzfristig schwankt das Gewicht durch Wasser leicht um 1–2 kg. Eine
 Waage zeigt deshalb nicht jeden Tag dasselbe wie die Rechnung, über Wochen sollte es aber passen.
+
+Im **Verlauf** zeigt „Gewicht · letzte 90 Tage“ die gewogenen Werte (grün) neben der
+gestrichelten Linie, die sich aus der Kalorienbilanz ergibt (sie startet beim ersten Wiegen;
+Tage ohne vollständige Einträge zählen mit der durchschnittlichen Bilanz). Laufen beide über
+Wochen deutlich auseinander, wird vermutlich nicht alles eingetragen oder der Verbrauch ist
+anders als gedacht – dann das Kalorienziel anpassen.
 
 Aktivität, Schritte und Gewicht lassen sich pro Tag von Hand eintragen („Aktivität eintragen“
 in der Tagesansicht) – oder automatisch vom iPhone holen:

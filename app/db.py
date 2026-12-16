@@ -42,6 +42,7 @@ CREATE TABLE IF NOT EXISTS meals (
     items_json  TEXT,
     ai_notes    TEXT,
     ai_model    TEXT,
+    ai_cost_usd REAL,                       -- ungefähre KI-Kosten dieser Mahlzeit (alle Schätzungen)
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at  TEXT
 );
@@ -82,6 +83,21 @@ CREATE TABLE IF NOT EXISTS reports (
     updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
     UNIQUE (user_id, week_start)
 );
+
+-- Jede KI-Anfrage mit Tokens und ungefähren Kosten (Listenpreis) – für die Kostenübersicht
+CREATE TABLE IF NOT EXISTS ai_usage (
+    id            INTEGER PRIMARY KEY,
+    user_id       INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    kind          TEXT NOT NULL,            -- meal | report
+    ref_id        INTEGER,                  -- Mahlzeit bzw. Bericht
+    model         TEXT,
+    input_tokens  INTEGER NOT NULL DEFAULT 0,
+    output_tokens INTEGER NOT NULL DEFAULT 0,
+    cost_usd      REAL NOT NULL DEFAULT 0,
+    created_at    TEXT NOT NULL             -- Ortszeit 'YYYY-MM-DDTHH:MM:SS'
+);
+
+CREATE INDEX IF NOT EXISTS ai_usage_time ON ai_usage(created_at);
 """
 
 # Spalten, die nach der ersten Version dazugekommen sind – werden in bestehende Datenbanken eingefügt.
@@ -94,11 +110,17 @@ ADDED_USER_COLUMNS = {
 }
 
 
+ADDED_MEAL_COLUMNS = {
+    "ai_cost_usd": "REAL",
+}
+
+
 def _migrate(conn: sqlite3.Connection) -> None:
-    existing = {row["name"] for row in conn.execute("PRAGMA table_info(users)")}
-    for name, declaration in ADDED_USER_COLUMNS.items():
-        if name not in existing:
-            conn.execute(f"ALTER TABLE users ADD COLUMN {name} {declaration}")
+    for table, columns in (("users", ADDED_USER_COLUMNS), ("meals", ADDED_MEAL_COLUMNS)):
+        existing = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
+        for name, declaration in columns.items():
+            if name not in existing:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {declaration}")
 
 
 def connect() -> sqlite3.Connection:

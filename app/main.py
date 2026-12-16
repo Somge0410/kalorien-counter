@@ -148,6 +148,7 @@ def meal_out(row: sqlite3.Row) -> dict:
         "notes": row["ai_notes"],
         "model": row["ai_model"],
         "model_label": ai.model_label(row["ai_model"]),
+        "ai_cost_usd": row["ai_cost_usd"],
     }
 
 
@@ -179,6 +180,7 @@ def run_analysis(conn: sqlite3.Connection, meal: sqlite3.Row) -> None:
             effort=settings["effort"],
         )
     except ai.AIError as exc:
+        ai.record_usage(conn, meal["user_id"], "meal", meal["id"], exc.usage)
         conn.execute(
             "UPDATE meals SET status = 'error', error = ?, updated_at = datetime('now') WHERE id = ?",
             (str(exc), meal["id"]),
@@ -186,6 +188,7 @@ def run_analysis(conn: sqlite3.Connection, meal: sqlite3.Row) -> None:
         conn.commit()
         return
 
+    ai.record_usage(conn, meal["user_id"], "meal", meal["id"], result.pop("usage", None))
     kcal = max(0, int(result["kcal_total"]))
     conn.execute(
         """UPDATE meals SET status = 'ok', error = NULL, is_food = ?, dish_name = ?,
@@ -732,6 +735,42 @@ def stats(end: str | None = None, days: int = 30, user=Depends(current_user), co
     keys = ("days_counted", "days_elapsed", "avg_balance", "est_change_kg", "measured_change_kg",
             "weight_from", "weight_to", "profile_missing")
     return {"goal": user["daily_goal"], "days": result, "energy": {k: summary[k] for k in keys}}
+
+
+@app.get("/api/ai-costs")
+def ai_costs(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Ungefähre KI-Kosten (Listenpreis) für diesen und den letzten Monat – alle Benutzer und die eigenen."""
+    now = datetime.now()
+
+    def month(key: str) -> dict:
+        total = mine = 0.0
+        counts = {"meal": 0, "report": 0}
+        for row in conn.execute(
+            """SELECT user_id, kind, COUNT(*) AS n, SUM(cost_usd) AS cost FROM ai_usage
+               WHERE created_at LIKE ? GROUP BY user_id, kind""",
+            (key + "%",),
+        ):
+            total += row["cost"] or 0
+            counts[row["kind"]] = counts.get(row["kind"], 0) + row["n"]
+            if row["user_id"] == user["id"]:
+                mine += row["cost"] or 0
+        return {
+            "month": key,
+            "cost_usd": round(total, 4),
+            "mine_usd": round(mine, 4),
+            "meals": counts["meal"],
+            "reports": counts["report"],
+        }
+
+    last_month = (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+    since = conn.execute("SELECT MIN(created_at) FROM ai_usage").fetchone()[0]
+    return {"this_month": month(now.strftime("%Y-%m")), "last_month": month(last_month), "since": since}
+
+
+@app.get("/api/weight")
+def weight(days: int = 90, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Gewichtsverlauf: gewogen und laut Kalorienbilanz."""
+    return energy.weight_trend(conn, user, max(14, min(days, 365)))
 
 
 @app.get("/api/goal-suggestion")

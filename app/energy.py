@@ -86,6 +86,66 @@ def suggest_goals(conn: sqlite3.Connection, user: sqlite3.Row, today: date | Non
     return result
 
 
+def weight_trend(conn: sqlite3.Connection, user: sqlite3.Row, days: int = 90, today: date | None = None) -> dict:
+    """Gewogenes Gewicht neben dem Gewicht, das sich aus der Kalorienbilanz ergäbe.
+
+    Die Schätzung startet beim letzten Wiegen vor dem Zeitraum (sonst beim ersten darin) und
+    addiert jeden Tag die Bilanz / 7.700. Tage ohne vollständige Einträge zählen mit der
+    durchschnittlichen Bilanz – wie bei der Wochenschätzung.
+    """
+    today = today or date.today()
+    start = today - timedelta(days=days - 1)
+    summary = summarize(conn, user, start, days, today=today)
+    rows = summary["days"]
+    before = conn.execute(
+        """SELECT weight_kg FROM health_days WHERE user_id = ? AND day < ? AND weight_kg IS NOT NULL
+           ORDER BY day DESC LIMIT 1""",
+        (user["id"], start.isoformat()),
+    ).fetchone()
+    measured = [(d["date"], d["weight_kg"]) for d in rows if d["weight_kg"]]
+    if before:
+        anchor_date, anchor_weight = start.isoformat(), before["weight_kg"]
+    elif measured:
+        anchor_date, anchor_weight = measured[0]
+    else:
+        anchor_date = anchor_weight = None
+
+    avg_balance = summary["avg_balance"]
+    can_estimate = anchor_weight is not None and not summary["profile_missing"] and avg_balance is not None
+    estimate = anchor_weight
+    points = []
+    for d in rows:
+        if d["status"] == "zukunft":
+            break
+        point = {"date": d["date"], "weight": d["weight_kg"], "estimate": None}
+        if can_estimate and d["date"] >= anchor_date:
+            point["estimate"] = round(estimate, 2)  # Stand zu Beginn des Tages (wie beim morgendlichen Wiegen)
+            if d["status"] == "ok":
+                estimate += d["balance"] / KCAL_PER_KG
+            elif d["status"] in ("fehlt", "unvollstaendig"):
+                estimate += avg_balance / KCAL_PER_KG
+        points.append(point)
+
+    last = measured[-1] if measured else None
+    compare = None
+    if last and anchor_weight is not None and last[0] > anchor_date:
+        at_last = next((p["estimate"] for p in points if p["date"] == last[0]), None)
+        compare = {
+            "since": anchor_date,
+            "measured_kg": round(last[1] - anchor_weight, 1),
+            "estimated_kg": round(at_last - anchor_weight, 1) if at_last is not None else None,
+        }
+    return {
+        "days": days,
+        "points": points,
+        "measured_count": len(measured),
+        "start_weight": anchor_weight,
+        "latest_weight": last[1] if last else None,
+        "compare": compare,
+        "profile_missing": summary["profile_missing"],
+    }
+
+
 def _avg(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 

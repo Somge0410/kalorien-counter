@@ -667,3 +667,26 @@ dialog.sheet:has(.busy:not([hidden])) { overflow: hidden; }
 .goal-options b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .goal-options .current { font-size: 0.8rem; font-weight: 600; color: var(--accent-strong); padding: 0 8px; }
 .goal-options .btn { background: var(--card); border: 1px solid var(--line); }
+
+/* Gewichtsverlauf */
+.weight-chart { margin-top: 4px; }
+.weight-chart .grid { stroke: var(--line); stroke-width: 1; }
+.weight-chart .weight-line polyline { fill: none; stroke: var(--accent); stroke-width: 1.6; stroke-linejoin: round; }
+.weight-chart .weight-dots circle { fill: var(--accent); stroke: var(--card); stroke-width: 1; }
+.weight-chart .est-line polyline {
+  fill: none; stroke: var(--muted); stroke-width: 1.4; stroke-dasharray: 4 3; stroke-linejoin: round;
+}
+.chart-legend { display: flex; gap: 16px; margin-top: 6px; font-size: 0.8rem; color: var(--muted); }
+.chart-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.chart-legend i { display: inline-block; width: 16px; height: 0; border-top: 2px solid var(--accent); }
+.chart-legend i.lg-est { border-top: 2px dashed var(--muted); }
+
+/* KI-Kosten */
+.ai-costs { margin-top: 16px; padding-top: 12px; border-top: 1px solid var(--line); }
+.ai-costs-title { font-weight: 600; margin: 0 0 6px; }
+.ai-costs ul { list-style: none; margin: 0 0 6px; padding: 0; }
+.ai-costs li {
+  display: grid; grid-template-columns: 1fr auto; gap: 0 12px; padding: 8px 12px; margin-bottom: 6px;
+  background: var(--soft); border-radius: 12px;
+}
+.ai-costs li small { grid-column: 1 / -1; color: var(--muted); font-size: 0.8rem; }

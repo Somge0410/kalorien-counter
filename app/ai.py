@@ -2,6 +2,7 @@
 
 import base64
 import json
+from datetime import datetime
 
 import anthropic
 
@@ -116,7 +117,68 @@ RESULT_SCHEMA = {
 
 
 class AIError(Exception):
-    pass
+    def __init__(self, message: str, usage: dict | None = None):
+        super().__init__(message)
+        self.usage = usage  # auch fehlgeschlagene Antworten kosten Geld
+
+
+# Listenpreise in US-Dollar pro Million Tokens (Eingabe, Ausgabe) – für die ungefähre Kostenübersicht.
+# Die übrigen sind mögliche Ersatzmodelle, falls ein Modell eine Anfrage ablehnt.
+PRICES = {
+    "claude-opus-5-5": (4.0, 20.0),
+    "claude-sonnet-5-5": (2.0, 10.0),
+    "claude-haiku-5-5": (0.10, 0.50),
+    "claude-opus-5": (5.0, 25.0),
+    "claude-opus-4-8": (5.0, 25.0),
+    "claude-sonnet-5": (2.0, 10.0),
+}
+
+
+def usage_of(response, requested_model: str) -> dict | None:
+    """Tokens und ungefähre Kosten einer Antwort (Denken zählt zu den Ausgabe-Tokens)."""
+    try:
+        usage = response.usage
+        model = str(getattr(response, "model", None) or requested_model)
+        price_in, price_out = PRICES.get(model) or PRICES.get(requested_model) or PRICES["claude-opus-5-5"]
+        tokens_in = int(getattr(usage, "input_tokens", 0) or 0)
+        tokens_out = int(getattr(usage, "output_tokens", 0) or 0)
+        cache_write = int(getattr(usage, "cache_creation_input_tokens", 0) or 0)
+        cache_read = int(getattr(usage, "cache_read_input_tokens", 0) or 0)
+    except (AttributeError, TypeError, ValueError):
+        return None
+    cost = (
+        tokens_in * price_in + cache_write * price_in * 1.25 + cache_read * price_in * 0.1 + tokens_out * price_out
+    ) / 1_000_000
+    return {
+        "model": model,
+        "input_tokens": tokens_in + cache_write + cache_read,
+        "output_tokens": tokens_out,
+        "cost_usd": round(cost, 6),
+    }
+
+
+def record_usage(conn, user_id: int | None, kind: str, ref_id: int | None, usage: dict | None) -> None:
+    """Speichert eine KI-Anfrage für die Kostenübersicht (ohne commit)."""
+    if not usage:
+        return
+    conn.execute(
+        """INSERT INTO ai_usage (user_id, kind, ref_id, model, input_tokens, output_tokens, cost_usd, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+        (
+            user_id,
+            kind,
+            ref_id,
+            usage["model"],
+            usage["input_tokens"],
+            usage["output_tokens"],
+            usage["cost_usd"],
+            datetime.now().strftime("%Y-%m-%dT%H:%M:%S"),
+        ),
+    )
+    if kind == "meal" and ref_id:
+        conn.execute(
+            "UPDATE meals SET ai_cost_usd = coalesce(ai_cost_usd, 0) + ? WHERE id = ?", (usage["cost_usd"], ref_id)
+        )
 
 
 LIMIT_REACHED = (
@@ -181,7 +243,9 @@ def estimate(
     try:
         int(result["kcal_total"])
     except (ValueError, TypeError, KeyError) as exc:
-        raise AIError("Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.") from exc
+        raise AIError(
+            "Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.", usage=result.get("usage")
+        ) from exc
     return result
 
 
@@ -230,20 +294,23 @@ def _request(model: str, effort: str, system: str, content: list[dict], schema: 
             raise
         raise AIError("Kein API-Schlüssel eingetragen. Bitte ANTHROPIC_API_KEY in der .env setzen.") from exc
 
+    usage = usage_of(response, model)
+    unreadable = "Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen."
     if response.stop_reason == "refusal":
-        raise AIError(refusal_message)
+        raise AIError(refusal_message, usage=usage)
     if response.stop_reason == "max_tokens":
-        raise AIError("Die Antwort der KI war unvollständig. Bitte erneut versuchen.")
+        raise AIError("Die Antwort der KI war unvollständig. Bitte erneut versuchen.", usage=usage)
 
     text = next((block.text for block in response.content if block.type == "text"), None)
     try:
         result = json.loads(text or "")
     except ValueError as exc:
-        raise AIError("Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.") from exc
+        raise AIError(unreadable, usage=usage) from exc
     if not isinstance(result, dict):
-        raise AIError("Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.")
+        raise AIError(unreadable, usage=usage)
 
     result["model"] = response.model
+    result["usage"] = usage
     return result
 
 
@@ -323,8 +390,21 @@ def weekly_report(diary_text: str, model: str, effort: str) -> dict:
             if not isinstance(result[key], list):
                 raise TypeError(key)
     except (ValueError, TypeError, KeyError) as exc:
-        raise AIError("Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.") from exc
+        raise AIError(
+            "Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.", usage=result.get("usage")
+        ) from exc
     return result
+
+
+def _fake_usage(model: str, tokens_in: int, tokens_out: int) -> dict:
+    """Testmodus: so tun, als hätte die Anfrage etwas gekostet (für die Kostenanzeige)."""
+    price_in, price_out = PRICES.get(model, PRICES["claude-opus-5-5"])
+    return {
+        "model": model,
+        "input_tokens": tokens_in,
+        "output_tokens": tokens_out,
+        "cost_usd": round((tokens_in * price_in + tokens_out * price_out) / 1_000_000, 6),
+    }
 
 
 def _fake_report(model: str) -> dict:
@@ -338,6 +418,7 @@ def _fake_report(model: str) -> dict:
         "tips": ["Beispiel: Wasser statt Saft", "Beispiel: Mittags einen Salat dazu"],
         "weight_comment": "Beispieltext zur Energiebilanz.",
         "model": model,
+        "usage": _fake_usage(model, 6000, 2500),
     }
 
 
@@ -359,4 +440,5 @@ def _fake_estimate(description: str | None, model: str) -> dict:
         "confidence": "mittel",
         "notes": "Testmodus (KALORIEN_FAKE_AI=1): feste Beispielwerte, keine echte Schätzung.",
         "model": model,
+        "usage": _fake_usage(model, 1700, 900),
     }
