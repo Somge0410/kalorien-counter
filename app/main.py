@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
 
-from . import ai, auth, backup, config, db, energy, health, images, products, push, recipes, reports
+from . import ai, auth, backup, config, db, energy, health, images, monthly, products, push, recipes, reports
 
 log = logging.getLogger("kalorien")
 
@@ -26,11 +26,12 @@ TIME_FORMAT = "%Y-%m-%dT%H:%M"
 
 
 async def background_jobs() -> None:
-    """Prüft stündlich, ob etwas fällig ist: die nächtliche Sicherung (ab 3 Uhr) und
-    die Wochenberichte (montags ab 6 Uhr für die Vorwoche)."""
+    """Prüft stündlich, ob etwas fällig ist: die nächtliche Sicherung (ab 3 Uhr), die
+    Wochenberichte (montags ab 6 Uhr für die Vorwoche) und die Monatsberichte (am 1. ab 6 Uhr)."""
     jobs = [(backup.run_due, "der Datensicherung")]
     if config.AUTO_REPORTS:
         jobs.append((reports.run_due, "den Wochenberichten"))
+        jobs.append((monthly.run_due, "den Monatsberichten"))
     await asyncio.sleep(60)
     while True:
         for job, name in jobs:
@@ -279,6 +280,11 @@ def me_out(conn: sqlite3.Connection, user: sqlite3.Row) -> dict:
            ORDER BY week_start DESC LIMIT 1""",
         (user["id"],),
     ).fetchone()
+    unread_month = conn.execute(
+        """SELECT month FROM month_reports WHERE user_id = ? AND status = 'ok' AND seen_at IS NULL
+           ORDER BY month DESC LIMIT 1""",
+        (user["id"],),
+    ).fetchone()
     return {
         **user_out(user),
         "sex": user["sex"],
@@ -287,6 +293,7 @@ def me_out(conn: sqlite3.Connection, user: sqlite3.Row) -> dict:
         "weight_kg": health.latest_weight(conn, user["id"]),
         "has_health_token": bool(user["health_token_hash"]),
         "unread_report": unread["week_start"] if unread else None,
+        "unread_month": unread_month["month"] if unread_month else None,
         "is_owner": is_owner(conn, user),
     }
 
@@ -414,7 +421,7 @@ def push_test(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.
         conn,
         user["id"],
         "🔔 Kalorien: Test",
-        "So sehen die Mitteilungen aus – montags kommt hier der Wochenbericht.",
+        "So sehen die Mitteilungen aus – montags kommt hier der Wochenbericht, am Monatsanfang der Monatsbericht.",
         url="/",
         tag="test",
     )
@@ -1294,6 +1301,63 @@ def create_report(day: str, user=Depends(current_user), conn: sqlite3.Connection
     return week_out(conn, user, monday)
 
 
+# ---------------------------------------------------------------- Monatsbericht
+
+
+def parse_month(value: str):
+    try:
+        return monthly.parse_month(value)
+    except ValueError:
+        raise HTTPException(400, "Ungültiger Monat (Format JJJJ-MM).") from None
+
+
+def month_out(conn: sqlite3.Connection, user: sqlite3.Row, first: date, mark_seen: bool = True) -> dict:
+    today = date.today()
+    before = monthly.add_months(first, -1)
+    current = monthly.stats(conn, user, first, today=today) if first <= today else None
+    previous = monthly.stats(conn, user, before, today=today)
+    row = monthly.get(conn, user["id"], monthly.key(first))
+    if row is not None and mark_seen and row["status"] == "ok" and not row["seen_at"]:
+        conn.execute("UPDATE month_reports SET seen_at = datetime('now') WHERE id = ?", (row["id"],))
+        conn.commit()
+    previous_row = monthly.get(conn, user["id"], monthly.key(before))
+    previous_score = None
+    if previous_row is not None and previous_row["report_json"]:
+        previous_score = json.loads(previous_row["report_json"]).get("score")
+    return {
+        "month": monthly.key(first),
+        "label": monthly.label(first),
+        "previous_label": monthly.label(before),
+        "is_current": first == monthly.first_of(today),
+        "is_future": first > today,
+        "stats": current,
+        "compare": monthly.compare(current, previous) if current else [],
+        "report": monthly.out(row),
+        "previous_score": previous_score,
+        "can_generate": bool(current and current["days_logged"]),
+    }
+
+
+@app.get("/api/months/{month}")
+def month_view(month: str, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    return month_out(conn, user, parse_month(month))
+
+
+@app.post("/api/months/{month}/report")
+def create_month_report(month: str, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    first = parse_month(month)
+    if first > date.today():
+        raise HTTPException(400, "Für zukünftige Monate gibt es noch keinen Bericht.")
+    requested_at = conn.execute("SELECT datetime('now')").fetchone()[0]
+    try:
+        monthly.generate(conn, user, first, unless_newer_than=requested_at)
+    except monthly.NoData as exc:
+        raise HTTPException(400, str(exc)) from None
+    except ai.AIError as exc:
+        raise HTTPException(502, f"{exc} Der bisherige Bericht bleibt erhalten.") from None
+    return month_out(conn, user, first)
+
+
 @app.get("/api/stats")
 def stats(end: str | None = None, days: int = 30, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
     days = max(1, min(days, 366))
@@ -1324,7 +1388,7 @@ def ai_costs(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.g
 
     def month(key: str) -> dict:
         total = mine = 0.0
-        counts = {"meal": 0, "report": 0, "recipe": 0}
+        counts = {"meal": 0, "report": 0, "recipe": 0, "month": 0}
         for row in conn.execute(
             """SELECT user_id, kind, COUNT(*) AS n, SUM(cost_usd) AS cost FROM ai_usage
                WHERE created_at LIKE ? GROUP BY user_id, kind""",
@@ -1341,6 +1405,7 @@ def ai_costs(user=Depends(current_user), conn: sqlite3.Connection = Depends(db.g
             "meals": counts["meal"],
             "reports": counts["report"],
             "lookups": counts["recipe"],
+            "months": counts["month"],
         }
 
     last_month = (now.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")

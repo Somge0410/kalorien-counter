@@ -164,6 +164,8 @@ const state = {
   dayData: null,
   week: null,
   weekRequest: 0,
+  month: null, // „JJJJ-MM“ im Verlauf
+  monthRequest: 0,
   barcodeFor: "meal", // „meal“ = direkt eintragen, „ingredient“ = als Zutat für ein Gericht
   recipes: [],
   recipeRequest: 0,
@@ -1399,6 +1401,7 @@ async function onMealDetailClick(event) {
 /* ================================================================ Verlauf */
 
 async function loadHistory() {
+  loadMonth();
   try {
     const data = await api(`/api/stats?days=30&end=${todayStr()}`);
     renderChart(data);
@@ -1766,6 +1769,32 @@ function renderWeek(data) {
   $("#week-report").innerHTML = renderReport(data);
 }
 
+/* Bausteine für Wochen- und Monatsbericht */
+const reportList = (items) => `<ul class="report-list">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>`;
+const reportPoints = (items) =>
+  `<ul class="report-list">${items.map((i) => `<li><b>${esc(i.title)}:</b> ${esc(i.detail)}</li>`).join("")}</ul>`;
+const reportSection = (title, body, show = true) => (show ? `<h3 class="report-h">${title}</h3>${body}` : "");
+
+function reportHead(r, extra = "") {
+  const c = r.content;
+  const band = c.score >= 8 ? "good" : c.score >= 5 ? "mid" : "low";
+  const created = new Date(r.created_at.replace(" ", "T") + "Z").toLocaleString("de-DE", {
+    weekday: "short",
+    day: "numeric",
+    month: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  return `
+      <div class="report-head">
+        <div class="score score-${band}" aria-label="Note ${c.score} von 10"><b>${c.score}</b><span>/10</span></div>
+        <div>
+          <h2>${esc(c.headline)}</h2>
+          <p class="muted small">Erstellt ${esc(created)}${r.model_label ? ` · ${esc(r.model_label)}` : ""}${extra}</p>
+        </div>
+      </div>`;
+}
+
 function renderReport(data) {
   if (data.is_future) return "";
   const r = data.report;
@@ -1792,27 +1821,12 @@ function renderReport(data) {
   }
 
   const c = r.content;
-  const band = c.score >= 8 ? "good" : c.score >= 5 ? "mid" : "low";
-  const created = new Date(r.created_at.replace(" ", "T") + "Z").toLocaleString("de-DE", {
-    weekday: "short",
-    day: "numeric",
-    month: "numeric",
-    hour: "2-digit",
-    minute: "2-digit",
-  });
-  const list = (items) => `<ul class="report-list">${items.map((i) => `<li>${esc(i)}</li>`).join("")}</ul>`;
-  const points = (items) =>
-    `<ul class="report-list">${items.map((i) => `<li><b>${esc(i.title)}:</b> ${esc(i.detail)}</li>`).join("")}</ul>`;
-  const section = (title, body, show = true) => (show ? `<h3 class="report-h">${title}</h3>${body}` : "");
+  const list = reportList;
+  const points = reportPoints;
+  const section = reportSection;
   return `
     <article class="card report">
-      <div class="report-head">
-        <div class="score score-${band}" aria-label="Note ${c.score} von 10"><b>${c.score}</b><span>/10</span></div>
-        <div>
-          <h2>${esc(c.headline)}</h2>
-          <p class="muted small">Erstellt ${esc(created)}${r.model_label ? ` · ${esc(r.model_label)}` : ""}</p>
-        </div>
-      </div>
+      ${reportHead(r)}
       <p>${esc(c.summary)}</p>
       ${section("👍 Gut gemacht", list(c.positives), c.positives.length)}
       ${section("⬇️ Weniger davon", points(c.reduce), c.reduce.length)}
@@ -1838,6 +1852,146 @@ async function generateReport() {
   } finally {
     busy.hidden = true;
     $("#week-report").hidden = false;
+  }
+}
+
+/* ================================================================ Monatsbericht */
+
+const MONTH_NAMES = ["Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober",
+  "November", "Dezember"];
+const monthKey = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`;
+const currentMonth = () => monthKey(new Date());
+function shiftMonth(month, n) {
+  const [y, m] = month.split("-").map(Number);
+  return monthKey(new Date(y, m - 1 + n, 1));
+}
+function monthName(month, short = false) {
+  const [y, m] = month.split("-").map(Number);
+  const name = MONTH_NAMES[m - 1];
+  return short ? name.slice(0, 3) : `${name} ${y}`;
+}
+
+async function loadMonth() {
+  if (!state.month) state.month = shiftMonth(currentMonth(), -1); // der letzte abgeschlossene Monat
+  const requestId = ++state.monthRequest;
+  const current = currentMonth();
+  $("#month-label").textContent = monthName(state.month);
+  $("#next-month").disabled = state.month >= current;
+  try {
+    const data = await api(`/api/months/${state.month}`);
+    if (requestId !== state.monthRequest) return;
+    renderMonth(data);
+    if (data.report && data.report.status === "ok" && state.me.unread_month === data.month) {
+      state.me.unread_month = null;
+      renderMe();
+    }
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+function goToMonth(month) {
+  state.month = month;
+  showView("history");
+  loadHistory();
+  window.scrollTo({ top: 0 });
+}
+
+function renderMonth(data) {
+  $("#month-compare").innerHTML = renderMonthCompare(data);
+  $("#month-report").innerHTML = renderMonthReport(data);
+}
+
+function renderMonthCompare(data) {
+  if (data.is_future) return '<p class="muted">Dieser Monat hat noch nicht begonnen.</p>';
+  const s = data.stats;
+  if (!s.days_logged && !data.compare.some((r) => r.value != null && r.key !== "days_logged")) {
+    return '<p class="muted">In diesem Monat ist nichts eingetragen.</p>';
+  }
+  const value = (r, v) => {
+    if (v == null) return "–";
+    const number = r.digits ? fmt1(v) : fmt(v);
+    return r.unit ? `${number} ${r.unit}` : number;
+  };
+  const change = (r) => {
+    if (r.change == null) return "";
+    if (r.direction === "same") return "≈";
+    const number = r.digits ? fmt1(Math.abs(r.change)) : fmt(Math.abs(r.change));
+    return `${r.change > 0 ? "+" : "−"}${number}`;
+  };
+  const rows = data.compare
+    .map(
+      (r) => `
+      <tr>
+        <th scope="row">${esc(r.label)}</th>
+        <td>${value(r, r.value)}</td>
+        <td class="muted">${value(r, r.previous)}</td>
+        <td class="chg ${r.rating || ""}">${change(r)}</td>
+      </tr>`,
+    )
+    .join("");
+  return `
+    <table class="compare">
+      <thead><tr><th></th><th>${monthName(data.month, true)}</th><th>${monthName(shiftMonth(data.month, -1), true)}</th><th></th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <p class="hint">${data.is_current ? "Der Monat läuft noch – Zahlen bis gestern. " : ""}Durchschnitte an vollständig erfassten Tagen. Körperfett
+      und Magermasse: Ø 7 Tage am Monatsende. Grün = günstige Veränderung, orange = ungünstige, ≈ = kaum verändert.</p>`;
+}
+
+function renderMonthReport(data) {
+  if (data.is_future) return "";
+  const r = data.report;
+  const button = (label, primary) =>
+    `<button type="button" class="btn ${primary ? "primary" : "secondary"}" data-action="generate-month">${label}</button>`;
+  if (!r) {
+    if (!data.can_generate) return "";
+    const text = data.is_current
+      ? "Der Monatsbericht entsteht automatisch am 1. des nächsten Monats. Du kannst dir aber schon jetzt einen Zwischenstand erstellen lassen."
+      : "Für diesen Monat gibt es noch keinen Bericht.";
+    return `<div class="card report-empty"><p>${text}</p><div class="stack">${button("🗓️ Monatsbericht erstellen", true)}</div>
+      <p class="hint">Vergleicht Essen und Bewegung mit den Vormonaten und erklärt, was das für die Gesundheit bedeutet.
+        Kostet je nach Modell einige Cent.</p></div>`;
+  }
+  if (r.status === "pending") {
+    return `<div class="card"><p>Der Monatsbericht wird gerade erstellt …</p>
+      <div class="stack"><button type="button" class="btn secondary" data-action="reload-month">Aktualisieren</button></div></div>`;
+  }
+  if (r.status === "error") {
+    return `<div class="card"><div class="note error"><p><b>Der Monatsbericht hat nicht geklappt.</b><br>${esc(r.error)}</p></div>
+      <div class="stack">${button("Erneut versuchen", true)}</div></div>`;
+  }
+  const c = r.content;
+  const before = data.previous_score != null ? ` · Vormonat ${data.previous_score}/10` : "";
+  return `
+    <article class="card report">
+      ${reportHead(r, before)}
+      <p>${esc(c.summary)}</p>
+      ${reportSection("👍 Gute Entwicklungen", reportPoints(c.improvements), c.improvements.length)}
+      ${reportSection("⚠️ Ungünstig", reportPoints(c.concerns), c.concerns.length)}
+      ${reportSection("⚖️ Körper", `<p>${esc(c.body_comment)}</p>`, c.body_comment)}
+      ${reportSection("🔁 Vorsätze vom letzten Monat", `<p>${esc(c.goals_review)}</p>`, c.goals_review)}
+      ${reportSection("🎯 Für nächsten Monat", reportList(c.goals), c.goals.length)}
+      <div class="stack">${button("🔄 Neu erstellen", false)}</div>
+      <p class="hint">Einschätzung der KI auf Basis geschätzter Werte – kein Ersatz für ärztlichen Rat oder eine
+        Ernährungsberatung.</p>
+    </article>`;
+}
+
+async function generateMonthReport() {
+  const busy = $("#month-busy");
+  busy.hidden = false;
+  $("#month-report").hidden = true;
+  busy.scrollIntoView({ behavior: "smooth", block: "center" });
+  try {
+    const data = await api(`/api/months/${state.month}/report`, { method: "POST" });
+    if (data.month === state.month) renderMonth(data);
+    if (data.report && data.report.status === "ok") toast("Monatsbericht erstellt");
+  } catch (err) {
+    toast(err.message, true);
+  } finally {
+    busy.hidden = true;
+    $("#month-report").hidden = false;
   }
 }
 
@@ -1999,10 +2153,18 @@ async function onPushDetails() {
   }
 }
 
-/* Aus einer Mitteilung geöffnet: /?woche=JJJJ-MM-TT zeigt den Wochenbericht */
+/* Aus einer Mitteilung geöffnet: /?woche=JJJJ-MM-TT zeigt den Wochenbericht, /?monat=JJJJ-MM den
+   Monatsbericht und /?sicherung=1 die Datensicherung in den Einstellungen */
 function openFromUrl(url) {
-  const week = new URL(url, location.href).searchParams.get("woche");
+  const params = new URL(url, location.href).searchParams;
+  const week = params.get("woche");
+  const month = params.get("monat");
   if (week && /^\d{4}-\d{2}-\d{2}$/.test(week)) goToWeek(week);
+  else if (month && /^\d{4}-\d{2}$/.test(month)) goToMonth(month);
+  else if (params.has("sicherung")) {
+    openSettings();
+    setTimeout(() => $("#backup-block").scrollIntoView({ block: "start" }), 300);
+  }
 }
 
 function goToWeek(monday) {
@@ -2062,6 +2224,7 @@ function renderAICosts(data) {
     const parts = [];
     if (m.meals) parts.push(`${fmt(m.meals)} ${m.meals === 1 ? "Schätzung" : "Schätzungen"}`);
     if (m.reports) parts.push(`${fmt(m.reports)} ${m.reports === 1 ? "Wochenbericht" : "Wochenberichte"}`);
+    if (m.months) parts.push(`${fmt(m.months)} ${m.months === 1 ? "Monatsbericht" : "Monatsberichte"}`);
     if (m.lookups) parts.push(`${fmt(m.lookups)} ${m.lookups === 1 ? "Zutaten-Abfrage" : "Zutaten-Abfragen"}`);
     const mine = m.mine_usd < m.cost_usd ? ` · davon deine ${usd(m.mine_usd)}` : "";
     return `
@@ -2361,6 +2524,7 @@ async function logout() {
 function renderMe() {
   $("#user-initial").textContent = (state.me.display_name || "?").trim().charAt(0).toUpperCase();
   $("#week-dot").hidden = !state.me.unread_report;
+  $("#history-dot").hidden = !state.me.unread_month;
 }
 
 /* ================================================================ Navigation */
@@ -2404,6 +2568,14 @@ function bindEvents() {
     }
   });
 
+  $("#prev-month").addEventListener("click", () => goToMonth(shiftMonth(state.month, -1)));
+  $("#next-month").addEventListener("click", () => goToMonth(shiftMonth(state.month, 1)));
+  $("#month-label").addEventListener("click", () => goToMonth(shiftMonth(currentMonth(), -1)));
+  $("#month-report").addEventListener("click", (event) => {
+    const action = event.target.closest("[data-action]")?.dataset.action;
+    if (action === "generate-month") generateMonthReport();
+    if (action === "reload-month") loadMonth();
+  });
   $("#prev-week").addEventListener("click", () => goToWeek(shiftDay(state.week, -7)));
   $("#next-week").addEventListener("click", () => goToWeek(shiftDay(state.week, 7)));
   $("#week-label").addEventListener("click", () => goToWeek(weekStartStr(todayStr())));
@@ -2548,9 +2720,12 @@ async function init() {
   loadDay();
   loadHousehold();
   registerServiceWorker();
-  if (new URLSearchParams(location.search).has("woche")) {
+  const params = new URLSearchParams(location.search);
+  if (["woche", "monat", "sicherung"].some((p) => params.has(p))) {
     openFromUrl(location.href);
     history.replaceState(null, "", "/");
+  } else if (state.me.unread_month) {
+    toast("🗓️ Dein Monatsbericht ist da – siehe „Verlauf“");
   } else if (state.me.unread_report) {
     toast("📊 Dein Wochenbericht ist da – siehe „Woche“");
   }

@@ -15,7 +15,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from . import config
+from . import config, db, push
 
 log = logging.getLogger("kalorien")
 
@@ -124,7 +124,47 @@ def run_due(now: datetime | None = None) -> Path | None:
         return create(now)
     except BackupError as exc:
         log.warning("%s", exc)
+        warn(str(exc), now)
         return None
+
+
+def warn(message: str, now: datetime) -> dict | None:
+    """Mitteilung aufs Handy an den, der die Sicherung verwaltet (zuerst angelegter Benutzer).
+
+    Höchstens einmal pro Tag – die Sicherung wird bei einem Fehler stündlich neu versucht.
+    """
+    today = now.date().isoformat()
+    try:
+        conn = db.connect()
+    except sqlite3.Error:
+        log.exception("Warnung zur Datensicherung nicht möglich")
+        return None
+    try:
+        row = conn.execute("SELECT value FROM settings WHERE key = 'backup_warned_on'").fetchone()
+        if row is not None and row["value"] == today:
+            return None
+        owner = conn.execute("SELECT MIN(id) FROM users").fetchone()[0]
+        if owner is None:
+            return None
+        conn.execute(
+            """INSERT INTO settings (key, value) VALUES ('backup_warned_on', ?)
+               ON CONFLICT(key) DO UPDATE SET value = excluded.value""",
+            (today,),
+        )
+        conn.commit()
+        return push.send_to_user(
+            conn,
+            owner,
+            "⚠️ Datensicherung fehlgeschlagen",
+            f"{message[:150]} – sie wird stündlich neu versucht.",
+            url="/?sicherung=1",
+            tag="sicherung",
+        )
+    except Exception:  # eine Warnung darf nie selbst einen Fehler auslösen
+        log.exception("Warnung zur Datensicherung fehlgeschlagen")
+        return None
+    finally:
+        conn.close()
 
 
 def status() -> dict:

@@ -28,7 +28,7 @@
   <nav class="tabs" role="tablist">
     <button type="button" role="tab" data-view="day" aria-selected="true">Tag</button>
     <button type="button" role="tab" data-view="week" aria-selected="false">Woche<i class="tab-dot" id="week-dot" hidden></i></button>
-    <button type="button" role="tab" data-view="history" aria-selected="false">Verlauf</button>
+    <button type="button" role="tab" data-view="history" aria-selected="false">Verlauf<i class="tab-dot" id="history-dot" hidden></i></button>
   </nav>
 
   <main>
@@ -69,6 +69,21 @@
     </section>
 
     <section id="view-history" hidden>
+      <div class="card" id="month-card">
+        <h2 class="card-title">Monatsbericht</h2>
+        <div class="daynav month-nav">
+          <button id="prev-month" class="icon-btn" type="button" aria-label="Vorheriger Monat">‹</button>
+          <button id="month-label" class="day-label" type="button" title="Zum letzten Monat"></button>
+          <button id="next-month" class="icon-btn" type="button" aria-label="Nächster Monat">›</button>
+        </div>
+        <div id="month-compare"></div>
+      </div>
+      <div id="month-report"></div>
+      <div class="busy-inline" id="month-busy" hidden>
+        <div class="spinner"></div>
+        <p>Die KI schreibt deinen Monatsbericht …</p>
+        <p class="muted small">Das dauert meist 30–90 Sekunden.</p>
+      </div>
       <div class="card">
         <h2 class="card-title">Letzte 30 Tage</h2>
         <div id="chart" class="chart"></div>
@@ -403,7 +418,8 @@
 
     <div class="block" id="push-block">
       <h3 class="block-title">Mitteilungen</h3>
-      <p class="hint">Montags eine Mitteilung aufs Handy, sobald dein Wochenbericht fertig ist.</p>
+      <p class="hint">Eine Mitteilung aufs Handy, sobald dein Wochenbericht (montags) oder Monatsbericht (am 1.)
+        fertig ist. Wer die Datensicherung verwaltet, bekommt außerdem eine Warnung, falls sie nachts fehlschlägt.</p>
       <p class="hint" id="push-state">…</p>
       <label class="check" id="push-details-row" hidden>
         <input type="checkbox" id="push-details">

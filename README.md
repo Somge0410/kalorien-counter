@@ -22,8 +22,11 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 📊 Wöchentlicher KI-Bericht: Wie gesund war die Woche, was reduzieren, was fehlte – plus
   geschätzte Gewichtsveränderung
 - 👥 Mehrere Benutzer mit eigenem Login – jeder sieht nur seine eigenen Einträge
+- 🗓️ Monatlicher KI-Bericht: Wie haben sich Essen und Bewegung gegenüber den Vormonaten verändert,
+  und was bedeutet das für die Gesundheit – im Guten wie im Schlechten
 - 💾 Automatische Datensicherung jede Nacht, dazu Download als ZIP
-- 🔔 Mitteilung aufs Handy, sobald montags der Wochenbericht fertig ist
+- 🔔 Mitteilung aufs Handy, sobald ein Wochen- oder Monatsbericht fertig ist – und eine Warnung,
+  falls die nächtliche Sicherung fehlschlägt
 - 💶 Ungefähre KI-Kosten pro Monat und pro Mahlzeit
 - 📱 Läuft im Handy-Browser und lässt sich wie eine App auf den Homescreen legen
 
@@ -36,7 +39,8 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 
 **Kosten (Schätzung):** Mit dem Standardmodell `claude-opus-5-5` etwa 3–6 Cent pro Foto.
 Bei 2 Personen und 4 Mahlzeiten am Tag also grob 7–15 € im Monat. Ein Wochenbericht kostet mit
-Opus etwa 5–15 Cent, also unter 1 € im Monat für beide. Günstiger geht es mit
+Opus etwa 5–15 Cent, also unter 1 € im Monat für beide; ein Monatsbericht etwa 10–20 Cent.
+Günstiger geht es mit
 Claude Sonnet 5.5 (etwa halber Preis) oder Claude Haiku 5.5 (ca. 0,1 Cent, aber ungenauer) –
 umstellbar direkt in der App unter Einstellungen → *KI-Schätzung*.
 
@@ -339,10 +343,33 @@ zu viel gab, was gefehlt hat und Vorsätze für die nächste Woche.
 - Es gilt dasselbe KI-Modell wie für die Fotos (Einstellungen → *KI-Schätzung*).
 - Wer keine automatischen Berichte will: `KALORIEN_AUTO_REPORTS=0` in die `.env`.
 
+## Monatsbericht
+
+Unter **Verlauf** steht ganz oben der Monatsbericht, mit Pfeilen für die Monate davor. Die App
+rechnet die Zahlen selbst aus und vergleicht sie mit dem Vormonat (grün = günstige Veränderung,
+orange = ungünstige, ≈ = kaum verändert): Kalorien, Eiweiß, Ballaststoffe, Zucker, Schritte, aktive
+Energie, Gewicht, Körperfett und Magermasse.
+
+Die KI deutet die Zahlen der letzten drei Monate, die häufigsten Gerichte, die Mahlzeiten des
+Monats und die Wochenberichte: Note von 1 bis 10, gute und ungünstige Entwicklungen mit ihren
+Auswirkungen auf die Gesundheit (nach den Empfehlungen von DGE und WHO, ohne Diagnosen), ein
+Abschnitt zu Gewicht und Körper, wie es mit den Vorsätzen vom letzten Monat lief, und 2–3 neue
+Vorsätze.
+
+- Der Bericht für den Vormonat entsteht **am 1. ab 6 Uhr automatisch**, wenn an mindestens
+  7 Tagen etwas eingetragen ist. Ein Punkt am Tab „Verlauf“ zeigt einen neuen Bericht an.
+- Von Hand geht es jederzeit, auch als Zwischenstand für den laufenden Monat.
+- Echte Vergleiche gibt es erst ab dem zweiten vollständig erfassten Monat; vorher beschreibt der
+  Bericht den aktuellen Stand.
+- `KALORIEN_AUTO_REPORTS=0` schaltet auch die automatischen Monatsberichte ab.
+
 ### Mitteilung aufs Handy
 
-Ist der automatische Bericht fertig, kommt eine Mitteilung wie bei jeder App
-(„📊 Dein Wochenbericht ist da – 7/10: …“); Antippen öffnet die Woche.
+Ist ein automatischer Bericht fertig, kommt eine Mitteilung wie bei jeder App
+(„📊 Dein Wochenbericht ist da – 7/10: …“ bzw. „🗓️ Dein Monatsbericht für November ist da“);
+Antippen öffnet den Bericht. Wer die Datensicherung verwaltet (der zuerst angelegte Benutzer),
+bekommt außerdem eine Warnung, falls die nächtliche Sicherung fehlschlägt – siehe
+[Datensicherung](#datensicherung).
 
 1. **iPhone:** Die App muss auf dem Home-Bildschirm liegen und **von dort** geöffnet werden
    (Safari → Teilen → „Zum Home-Bildschirm“). Im normalen Safari-Tab erlaubt Apple keine
@@ -371,7 +398,7 @@ Die Datei `~/kalorien/.env` auf dem Pi (nach Änderungen: `sudo systemctl restar
 | `KALORIEN_MODEL` | Start-Modell: `claude-opus-5-5` (Standard), `claude-sonnet-5-5` oder `claude-haiku-5-5` |
 | `KALORIEN_EFFORT` | Start-Gründlichkeit: `low`, `medium` (Standard), `high` |
 | `KALORIEN_HTTPS_ONLY` | `1`, wenn die App nur über HTTPS (z. B. Tailscale) aufgerufen wird |
-| `KALORIEN_AUTO_REPORTS` | `0` = Wochenberichte nur auf Knopfdruck (Standard `1`: montags automatisch) |
+| `KALORIEN_AUTO_REPORTS` | `0` = Wochen- und Monatsberichte nur auf Knopfdruck (Standard `1`: montags bzw. am 1. automatisch) |
 | `KALORIEN_BACKUP_DIR` | Ordner für die nächtliche Sicherung, z. B. auf einem USB-Stick (Standard: `data/backups`) |
 | `KALORIEN_BACKUP_KEEP` | Wie viele Tagesstände der Datenbank bleiben (Standard `14`) |
 | `KALORIEN_AUTO_BACKUP` | `0` = keine nächtliche Sicherung |
@@ -437,6 +464,12 @@ UUID und Benutzername (`aaron_elgin`) durch deine ersetzen. `nofail` sorgt dafü
 auch ohne Stick startet. Fehlt der Ordner auf dem Stick (Stick nicht eingesteckt), sichert die App
 **nicht** heimlich auf die SD-Karte, sondern zeigt in den Einstellungen eine Warnung.
 
+**Wenn die Sicherung fehlschlägt** (Stick fehlt, Speicher voll, …), versucht die App es stündlich
+erneut und schickt dem zuerst angelegten Benutzer eine Mitteilung „⚠️ Datensicherung
+fehlgeschlagen“ – höchstens eine pro Tag. Dafür müssen auf seinem Handy Mitteilungen eingeschaltet
+sein (siehe [Mitteilung aufs Handy](#mitteilung-aufs-handy)). Antippen öffnet die Einstellungen
+mit dem Sicherungsstand.
+
 **Wiederherstellen** (aus einer Sicherung oder der entpackten ZIP-Datei):
 
 ```bash
@@ -489,14 +522,15 @@ Dann `http://localhost:8000` öffnen. Ohne `KALORIEN_FAKE_AI` wird ein API-Schl�
 
 ```
 app/main.py      Web-Server (FastAPI): Login, Mahlzeiten, Statistik, Export
-app/ai.py        Kalorienschätzung, Zutaten-Nährwerte und Wochenbericht mit Claude (Prompts + strukturierte Antworten)
+app/ai.py        Kalorienschätzung, Zutaten-Nährwerte, Wochen- und Monatsbericht mit Claude (Prompts + strukturierte Antworten)
 app/recipes.py   Meine Gerichte: Zutaten prüfen, Mengen und Nährwerte ausrechnen
 app/products.py  Barcode lesen, Nährwerte bei Open Food Facts nachschlagen
 app/push.py      Mitteilungen aufs Handy (Web Push)
 app/energy.py    Verbrauch, Kalorienbilanz und geschätzte Gewichtsveränderung
 app/health.py    Aktivitätsdaten speichern, Daten vom Health-Kurzbefehl einlesen
 app/reports.py   Wochenberichte erstellen (auch automatisch montags)
-app/backup.py    Nächtliche Datensicherung und ZIP-Download
+app/monthly.py   Monatsberichte: Monatszahlen vergleichen, Bericht erstellen (auch automatisch am 1.)
+app/backup.py    Nächtliche Datensicherung, Warnung bei Fehlern und ZIP-Download
 app/images.py    Fotos drehen, verkleinern, Metadaten entfernen
 app/db.py        SQLite-Datenbank
 app/auth.py      Passwort-Hashing, Schutz vor Passwort-Raten

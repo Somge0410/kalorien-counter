@@ -90,6 +90,22 @@ CREATE TABLE IF NOT EXISTS reports (
 );
 
 -- Jede KI-Anfrage mit Tokens und ungefähren Kosten (Listenpreis) – für die Kostenübersicht
+-- Monatsberichte: Vergleich mit den Vormonaten und Auswirkungen auf die Gesundheit
+CREATE TABLE IF NOT EXISTS month_reports (
+    id          INTEGER PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    month       TEXT NOT NULL,              -- 'YYYY-MM'
+    status      TEXT NOT NULL DEFAULT 'pending',  -- pending | ok | error
+    error       TEXT,
+    stats_json  TEXT,                       -- Monatszahlen zum Zeitpunkt des Berichts
+    report_json TEXT,                       -- Antwort der KI
+    ai_model    TEXT,
+    seen_at     TEXT,
+    created_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (user_id, month)
+);
+
 CREATE TABLE IF NOT EXISTS ai_usage (
     id            INTEGER PRIMARY KEY,
     user_id       INTEGER REFERENCES users(id) ON DELETE SET NULL,

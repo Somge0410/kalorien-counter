@@ -483,6 +483,106 @@ def weekly_report(diary_text: str, model: str, effort: str) -> dict:
     return result
 
 
+# ---------------------------------------------------------------- Monatsbericht
+
+MONTH_SYSTEM_PROMPT = """\
+Du schreibst für ein privates Ernährungstagebuch einen Monatsbericht. Du bekommst vom Programm \
+berechnete Monatszahlen für den Berichtsmonat und die beiden Monate davor (Essen, Bewegung, \
+Gewicht, Körperfett laut Waage), die häufigsten Gerichte, alle Mahlzeiten des Berichtsmonats, die \
+Wochenberichte des Monats in Kurzform und die Vorsätze aus dem letzten Monatsbericht.
+
+So gehst du vor:
+- Vergleiche den Berichtsmonat mit den Vormonaten: Was hat sich beim Essen verändert (Kalorien, \
+Eiweiß, Ballaststoffe, Zucker, Gemüse und Obst, Süßes, Fertiggerichte, Alkohol, späte Mahlzeiten, \
+Regelmäßigkeit) und was bei der Bewegung (Schritte, aktive Energie)? Fehlen Vormonatsdaten, \
+beschreibe den aktuellen Stand statt einer Veränderung.
+- Erkläre zu jeder wichtigen Veränderung, was sie für die Gesundheit bedeutet – im Guten wie im \
+Schlechten (z. B. Herz und Kreislauf, Blutzucker, Verdauung, Muskeln, Gewicht, Schlaf, Energie). \
+Stütze dich auf anerkannte Empfehlungen (DGE, WHO) und gut belegte Zusammenhänge, übertreibe \
+nicht und sag, wo der Zusammenhang unsicher ist. Ein Monat ist kurz: sprich von Richtungen, nicht \
+von messbaren Gesundheitsfolgen.
+- improvements: 2–5 Veränderungen oder Gewohnheiten mit guter Wirkung. concerns: 1–4 mit \
+ungünstiger Wirkung. title kurz, mit der Zahl, wenn es eine gibt (z. B. „Mehr Schritte \
+(+1.800 am Tag)“). detail: was sich verändert hat und was das für die Gesundheit bedeutet, \
+höchstens 3 Sätze, gern mit einem konkreten Tipp.
+- Kleine Unterschiede (etwa unter 5 %) sind Rauschen, kein Trend. Wurden in einem Monat nur wenige \
+Tage vollständig erfasst, ist der Vergleich unsicher – sag das.
+- body_comment: 1–3 Sätze zu Gewicht, Energiebilanz und, falls vorhanden, Körperfett und \
+Magermasse. Verwende ausschließlich die mitgelieferten Zahlen. Körperfettwerte einer Waage sind \
+ungenau, nur ein Trend über Wochen sagt etwas.
+- goals_review: 1–3 Sätze, wie es mit den Vorsätzen aus dem letzten Monatsbericht lief, mit Bezug \
+auf die Zahlen. Leerer Text, wenn es keine gab.
+- goals: 2–3 konkrete, überprüfbare Vorsätze für den nächsten Monat (z. B. „an 5 Tagen pro Woche \
+mindestens 8.000 Schritte“).
+- score: Gesamtnote für die Gesundheit des Monats von 1 (sehr ungesund) bis 10 (sehr gesund). \
+headline: ein Satz. summary: 2–4 Sätze.
+- Alle Kalorien und Nährwerte sind Schätzungen (meist von einer KI aus Fotos). Zucker ist der \
+Gesamtzucker inklusive Obst und Milch. Tage mit sehr wenigen Einträgen sind vermutlich nicht \
+vollständig erfasst – werte sie nicht als Fasten.
+- Keine Diagnosen. Bei auffälligen Mustern (z. B. sehr wenig Essen über viele Tage) empfiehl \
+ärztlichen Rat.
+- Sprich den Nutzer mit „du“ an. Alles auf Deutsch, freundlich und ehrlich, gut lesbar auf dem Handy.\
+"""
+
+MONTH_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "score": {"type": "integer", "description": "Gesamtnote 1 (sehr ungesund) bis 10 (sehr gesund)"},
+        "headline": {"type": "string"},
+        "summary": {"type": "string"},
+        "improvements": {"type": "array", "items": _POINT},
+        "concerns": {"type": "array", "items": _POINT},
+        "body_comment": {"type": "string"},
+        "goals_review": {"type": "string"},
+        "goals": {"type": "array", "items": {"type": "string"}},
+    },
+    "required": ["score", "headline", "summary", "improvements", "concerns", "body_comment", "goals_review", "goals"],
+    "additionalProperties": False,
+}
+
+
+def monthly_report(month_text: str, model: str, effort: str) -> dict:
+    """Erstellt den Monatsbericht (siehe MONTH_SCHEMA) aus den aufbereiteten Monatsdaten."""
+    if config.FAKE_AI:
+        return _fake_month_report(model)
+    result = _request(
+        model,
+        effort,
+        MONTH_SYSTEM_PROMPT,
+        [{"type": "text", "text": month_text}],
+        MONTH_SCHEMA,
+        "Die KI hat den Monatsbericht abgelehnt.",
+    )
+    try:
+        result["score"] = max(1, min(10, int(result["score"])))
+        for key in ("improvements", "concerns", "goals"):
+            if not isinstance(result[key], list):
+                raise TypeError(key)
+    except (ValueError, TypeError, KeyError) as exc:
+        raise AIError(
+            "Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.", usage=result.get("usage")
+        ) from exc
+    return result
+
+
+def _fake_month_report(model: str) -> dict:
+    return {
+        "score": 7,
+        "headline": "Testbericht: mehr Bewegung, aber mehr Süßes als im Vormonat.",
+        "summary": "Testmodus (KALORIEN_FAKE_AI=1): feste Beispieltexte, keine echte Auswertung.",
+        "improvements": [
+            {"title": "Mehr Schritte (+1.500 am Tag)", "detail": "Beispieltext: gut für Herz und Kreislauf."},
+            {"title": "Mehr Ballaststoffe", "detail": "Beispieltext: gut für Verdauung und Blutzucker."},
+        ],
+        "concerns": [{"title": "Mehr Zucker", "detail": "Beispieltext: Süßes am Abend öfter durch Obst ersetzen."}],
+        "body_comment": "Beispieltext zu Gewicht und Körperfett.",
+        "goals_review": "Beispieltext zu den Vorsätzen vom letzten Monat.",
+        "goals": ["Beispiel: an 5 Tagen 8.000 Schritte", "Beispiel: höchstens zweimal pro Woche Süßes am Abend"],
+        "model": model,
+        "usage": _fake_usage(model, 9000, 3000),
+    }
+
+
 def _fake_usage(model: str, tokens_in: int, tokens_out: int) -> dict:
     """Testmodus: so tun, als hätte die Anfrage etwas gekostet (für die Kostenanzeige)."""
     price_in, price_out = PRICES.get(model, PRICES["claude-opus-5-5"])
