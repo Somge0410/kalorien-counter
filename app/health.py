@@ -136,6 +136,11 @@ def parse_import(data: dict, today: date) -> tuple[date, dict, list[str]]:
         if key is None:
             continue
         number = parse_number(lowered[key], integer, combine="sum" if integer else "first")
+        if integer and number is not None and not low <= number <= high:
+            # "12,844" kann 12.844 (Tausender) oder 12,844 (Komma) sein: dann die Lesart, die passt
+            decimal = parse_number(lowered[key], False, combine="sum")
+            if decimal is not None and low <= decimal <= high:
+                number = decimal
         if number is None or number == 0:
             continue  # leer oder 0 heißt meist: keine Daten (z. B. iPhone gesperrt) – nichts überschreiben
         if not low <= number <= high:
