@@ -78,10 +78,22 @@ let toastTimer;
    Als „Popover“ (bzw. notfalls im obersten offenen Dialog) liegt sie darüber. */
 const canPopover = typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
 
-function toast(message, isError = false) {
+function toast(message, isError = false, action = null) {
   const el = $("#toast");
   el.textContent = message;
+  if (action) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "toast-action";
+    button.textContent = action.label;
+    button.addEventListener("click", () => {
+      hideToast();
+      action.run();
+    });
+    el.append(" ", button);
+  }
   el.classList.toggle("error", isError);
+  el.classList.toggle("has-action", Boolean(action));
   if (canPopover) {
     if (el.matches(":popover-open")) el.hidePopover();
     el.hidden = false;
@@ -92,7 +104,23 @@ function toast(message, isError = false) {
     el.hidden = false;
   }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(hideToast, isError ? 5000 : 2500);
+  toastTimer = setTimeout(hideToast, isError ? 5000 : action ? 6000 : 2500);
+}
+
+/* „Rückgängig“ nach einem Schnell-Eintrag: die gerade angelegte Mahlzeit wieder löschen */
+function undoAction(meal) {
+  return {
+    label: "Rückgängig",
+    run: async () => {
+      try {
+        await api(`/api/meals/${meal.id}`, { method: "DELETE" });
+        toast("Rückgängig gemacht");
+        loadDay();
+      } catch (err) {
+        toast(err.message, true);
+      }
+    },
+  };
 }
 
 function hideToast() {
@@ -264,12 +292,46 @@ function renderSummary(data) {
         ${fiberRows ? `<div class="macro"><i class="dot-fiber"></i><span>Ballaststoffe</span><b>${fiberRows.prefix}${fmt(data.fiber_g)} g</b></div>` : ""}
       </div>
       ${proteinBar}
-    </div>`;
+    </div>
+    ${weekBudgetLine(data.week_budget)}`;
+}
+
+/* Wochenbudget (ab Dienstag): Tagesziel × 7 – was heute laut Woche noch drin ist */
+function weekBudgetLine(b) {
+  if (!b) return "";
+  const weekday = (b.days_left > 1 ? `Ø ${fmt(b.per_day)} kcal pro Tag bis Sonntag` : "letzter Tag der Woche");
+  let main;
+  if (b.per_day <= 0) {
+    main = `Wochenbudget schon aufgebraucht – <b>${fmt(-b.remaining)} kcal</b> drüber`;
+  } else if (b.today_left >= 0) {
+    main = `Wochenbudget: heute noch <b>${fmt(b.today_left)} kcal</b>`;
+  } else {
+    main = `Wochenbudget: heute <b>${fmt(-b.today_left)} kcal</b> drüber`;
+  }
+  const over = b.per_day <= 0 || b.today_left < 0;
+  return `<div class="week-budget ${over ? "over" : ""}"><span class="wb-main">📅 ${main}</span>${
+    b.per_day > 0 ? `<span class="wb-sub">${weekday}</span>` : ""
+  }</div>`;
+}
+
+/* Ungewöhnlich viele Schritte / aktive Energie vom Kurzbefehl – meist zählen iPhone und Watch doppelt */
+function unusualHint(found) {
+  if (!found || !found.length) return "";
+  const names = { steps: "Schritte", active_kcal: "kcal aktive Energie" };
+  const parts = found.map((f) => `${fmt(f.value)} ${names[f.field]} (sonst etwa ${fmt(f.typical)})`).join(", ");
+  return `
+    <details class="unusual">
+      <summary>⚠️ Ungewöhnlich hoch: ${esc(parts)}</summary>
+      <p>Stimmt das? Oft zählt der Kurzbefehl iPhone <i>und</i> Apple Watch zusammen – dann ist es etwa doppelt
+        so viel. Abhilfe: Im Kurzbefehl bei „Health-Beispiele suchen“ einen Filter <b>Quelle ist …</b> mit der
+        Apple Watch hinzufügen. Den richtigen Wert kannst du hier mit „Bearbeiten“ eintragen.</p>
+    </details>`;
 }
 
 function renderActivity(data) {
   const el = $("#activity");
   const e = data.energy;
+  const warning = unusualHint(data.health_unusual);
   if (e.status === "zukunft") {
     el.hidden = true;
     return;
@@ -292,7 +354,7 @@ function renderActivity(data) {
         ${editButton}
       </div>
       <p class="hint">Trag unter Einstellungen deine Körperdaten ein (Größe, Geburtsjahr, Gewicht) –
-        dann schätzt die App deinen Verbrauch und die Kalorienbilanz.</p>`;
+        dann schätzt die App deinen Verbrauch und die Kalorienbilanz.</p>${warning}`;
     return;
   }
   const isToday = e.status === "heute";
@@ -320,7 +382,7 @@ function renderActivity(data) {
     <div class="act-foot">
       <span>${factLine}</span>
       ${editButton}
-    </div>`;
+    </div>${warning}`;
 }
 
 function openHealthDialog() {
@@ -463,8 +525,10 @@ async function loadQuick() {
   if (requestId !== state.quickRequest) return;
   state.quickItems = new Map(items.map((item) => [item.id, item]));
   state.quickCount = items.length;
+  hideQuickPortion();
   $("#add-quick-hint").textContent = items.length
-    ? "Antippen trägt das Gericht sofort noch einmal ein – ohne KI. Die Zahl sagt, wie oft du es in 90 Tagen hattest."
+    ? "Antippen trägt das Gericht sofort noch einmal ein – ohne KI. Lange drücken: andere Portion. " +
+      "Die Zahl sagt, wie oft du es in 90 Tagen hattest."
     : "Hier erscheint, was du zuletzt gegessen hast – zum schnellen Nochmal-Eintragen.";
   if (!items.length && state.pickTab === "recent" && state.recipes && state.recipes.length) showPick("fav");
   $("#add-quick-list").innerHTML = items
@@ -487,6 +551,87 @@ async function onQuickClick(event) {
   const button = event.target.closest(".quick-item");
   const item = button && state.quickItems && state.quickItems.get(Number(button.dataset.id));
   if (!item) return;
+  if (state.quickLongPressed) {
+    state.quickLongPressed = false; // das Loslassen nach langem Drücken ist kein Antippen
+    return;
+  }
+  await repeatQuick(item, 1);
+}
+
+const REPEAT_FACTORS = [
+  [0.5, "½"],
+  [0.75, "¾"],
+  [1, "wie sonst"],
+  [1.25, "1¼"],
+  [1.5, "1½"],
+  [2, "2×"],
+];
+
+/* Lange drücken (oder Rechtsklick) auf ein Gericht unter „Kürzlich gegessen“ öffnet die Portionswahl */
+function bindQuickLongPress() {
+  const list = $("#add-quick-list");
+  let timer = null;
+  let start = null;
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = null;
+  };
+  list.addEventListener("pointerdown", (event) => {
+    const button = event.target.closest(".quick-item");
+    if (!button || button.disabled || event.button > 0) return;
+    state.quickLongPressed = false;
+    start = { x: event.clientX, y: event.clientY };
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      state.quickLongPressed = true;
+      if (navigator.vibrate) navigator.vibrate(15);
+      showQuickPortion(Number(button.dataset.id));
+    }, 450);
+  });
+  list.addEventListener("pointermove", (event) => {
+    if (timer && start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) cancel();
+  });
+  ["pointerup", "pointercancel", "pointerleave"].forEach((type) => list.addEventListener(type, cancel));
+  list.addEventListener("scroll", cancel, { passive: true });
+  list.addEventListener("contextmenu", (event) => {
+    const button = event.target.closest(".quick-item");
+    if (!button) return;
+    event.preventDefault();
+    cancel();
+    if (!state.quickLongPressed) showQuickPortion(Number(button.dataset.id));
+  });
+}
+
+function showQuickPortion(id) {
+  const item = state.quickItems && state.quickItems.get(id);
+  if (!item) return;
+  state.quickPortionItem = item;
+  $$(".quick-item").forEach((b) => b.classList.toggle("selected", Number(b.dataset.id) === id));
+  $("#qp-name").textContent = item.dish_name;
+  $("#qp-factors").innerHTML = REPEAT_FACTORS.map(
+    ([value, label]) => `<label><input type="radio" name="qp_factor" value="${value}" ${value === 1 ? "checked" : ""}>
+      <span>${label}<small>${fmt(item.kcal * value)} kcal</small></span></label>`,
+  ).join("");
+  const panel = $("#quick-portion");
+  panel.hidden = false;
+  panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+function hideQuickPortion() {
+  state.quickPortionItem = null;
+  $("#quick-portion").hidden = true;
+  $$(".quick-item.selected").forEach((b) => b.classList.remove("selected"));
+}
+
+async function onQuickPortionOk() {
+  const item = state.quickPortionItem;
+  if (!item) return;
+  const factor = Number(($('input[name="qp_factor"]:checked') || {}).value || 1);
+  await repeatQuick(item, factor);
+}
+
+async function repeatQuick(item, factor) {
   const time = $("#add-time").value || nowLocal();
   const day = time.slice(0, 10);
   let payload;
@@ -496,16 +641,19 @@ async function onQuickClick(event) {
   } else {
     payload = { eaten_at: time, meal_type: ($('input[name="meal_type"]:checked') || {}).value };
   }
-  $$(".quick-item").forEach((b) => (b.disabled = true));
+  payload.factor = factor;
+  const busy = [...$$(".quick-item"), $("#qp-ok")];
+  busy.forEach((b) => (b.disabled = true));
   try {
     const meal = await api(`/api/meals/${item.id}/repeat`, { method: "POST", json: payload });
+    hideQuickPortion();
     $("#dlg-add").close();
     goToDay(meal.eaten_at.slice(0, 10));
-    toast(`${mealTitle(meal)} eingetragen (${fmt(meal.kcal)} kcal)`);
+    toast(`${mealTitle(meal)} eingetragen (${fmt(meal.kcal)} kcal)`, false, undoAction(meal));
   } catch (err) {
     toast(err.message, true);
   } finally {
-    $$(".quick-item").forEach((b) => (b.disabled = false));
+    busy.forEach((b) => (b.disabled = false));
   }
 }
 
@@ -1560,7 +1708,7 @@ async function onMealDetailClick(event) {
       const copy = await api(`/api/meals/${meal.id}/repeat`, { method: "POST", json: { eaten_at: nowLocal() } });
       $("#dlg-meal").close();
       goToDay(copy.eaten_at.slice(0, 10));
-      toast(`${mealTitle(copy)} eingetragen (${fmt(copy.kcal)} kcal)`);
+      toast(`${mealTitle(copy)} eingetragen (${fmt(copy.kcal)} kcal)`, false, undoAction(copy));
     } catch (err) {
       toast(err.message, true);
     }
@@ -1912,6 +2060,26 @@ function renderWeek(data) {
       s.days_incomplete === 1 ? "zählt" : "zählen"
     } nicht mit.`;
   }
+  const b = data.budget;
+  let budget = "";
+  if (b && !data.is_future) {
+    const pct = Math.min(100, (b.used / b.budget) * 100);
+    const text = data.is_current
+      ? b.remaining >= 0
+        ? `noch <b>${fmt(b.remaining)} kcal</b> für ${b.days_left === 1 ? "heute" : `${b.days_left} Tage (Ø ${fmt(b.remaining / b.days_left)})`}`
+        : `<b>${fmt(-b.remaining)} kcal</b> drüber`
+      : b.remaining >= 0
+        ? `<b>${fmt(b.remaining)} kcal</b> darunter ✓`
+        : `<b>${fmt(-b.remaining)} kcal</b> drüber`;
+    budget = `
+      <div class="wb-week ${b.remaining < 0 ? "over" : ""}">
+        <div class="wb-head"><span>📅 Wochenbudget ${fmt(b.budget)} kcal</span><span>${text}</span></div>
+        <div class="pg-bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+        <span class="muted small">${fmt(b.used)} kcal gegessen${
+          b.assumed_days ? ` · ${b.assumed_days} ${b.assumed_days === 1 ? "Tag" : "Tage"} ohne vollständige Einträge zählt mit dem Tagesziel` : ""
+        }</span>
+      </div>`;
+  }
   const weighed =
     s.measured_change_kg != null
       ? `<p class="weighed">⚖️ Gewogen: ${fmt1(s.weight_from)} → ${fmt1(s.weight_to)} kg <b>(${signedKg(s.measured_change_kg)})</b></p>`
@@ -1958,6 +2126,7 @@ function renderWeek(data) {
               ${stat(s.avg_carbs_g == null ? "–" : `${fmt(s.avg_carbs_g)} g`, "Ø Kohlenhydrate")}
             </div>`
       }
+      ${budget}
       ${weighed}
       ${hint ? `<p class="hint">${esc(hint)}</p>` : ""}
       <ul class="week-days">${dayRows}</ul>`;
@@ -2351,17 +2520,28 @@ async function onPushDetails() {
 }
 
 /* Aus einer Mitteilung geöffnet: /?woche=JJJJ-MM-TT zeigt den Wochenbericht, /?monat=JJJJ-MM den
-   Monatsbericht und /?sicherung=1 die Datensicherung in den Einstellungen */
+   Monatsbericht, /?tag=JJJJ-MM-TT&mahlzeit=ID eine Mahlzeit und /?sicherung=1 die Datensicherung */
 function openFromUrl(url) {
   const params = new URL(url, location.href).searchParams;
   const week = params.get("woche");
   const month = params.get("monat");
+  const day = params.get("tag");
   if (week && /^\d{4}-\d{2}-\d{2}$/.test(week)) goToWeek(week);
   else if (month && /^\d{4}-\d{2}$/.test(month)) goToMonth(month);
+  else if (day && /^\d{4}-\d{2}-\d{2}$/.test(day)) openMealFromUrl(day, Number(params.get("mahlzeit")));
   else if (params.has("sicherung")) {
     openSettings();
     setTimeout(() => $("#backup-block").scrollIntoView({ block: "start" }), 300);
   }
+}
+
+async function openMealFromUrl(day, mealId) {
+  state.day = day;
+  showView("day");
+  window.scrollTo({ top: 0 });
+  await loadDay();
+  const meal = mealId && state.dayData && state.dayData.date === day && state.dayData.meals.find((m) => m.id === mealId);
+  if (meal) openMealDialog(meal);
 }
 
 function goToWeek(monday) {
@@ -2373,8 +2553,42 @@ function goToWeek(monday) {
 
 /* ================================================================ Einstellungen */
 
+function renderResetBlock() {
+  const people = state.household || [];
+  const block = $("#reset-block");
+  block.hidden = !(state.me.is_owner && people.length);
+  if (block.hidden) return;
+  $("#reset-user").innerHTML = people.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join("");
+  $("#reset-pw").value = "";
+}
+
+/* Vorschlag: gut vorlesbar, ohne leicht verwechselbare Zeichen (0/O, 1/l/I) */
+function suggestPassword() {
+  const chars = "abcdefghijkmnpqrstuvwxyz23456789";
+  const random = crypto.getRandomValues(new Uint32Array(12));
+  const text = [...random].map((n) => chars[n % chars.length]).join("");
+  return `${text.slice(0, 4)}-${text.slice(4, 8)}-${text.slice(8)}`;
+}
+
+async function onResetSubmit(event) {
+  event.preventDefault();
+  const id = $("#reset-user").value;
+  const person = householdPerson(id);
+  const password = $("#reset-pw").value;
+  if (!person || !confirm(`Passwort für ${person.name} wirklich neu setzen? ${person.name} wird dann überall abgemeldet.`)) return;
+  try {
+    const result = await api(`/api/users/${id}/password`, { method: "POST", json: { new: password } });
+    toast(`Neues Passwort für ${result.name} gesetzt`);
+    $("#reset-block").open = false;
+    $("#reset-pw").value = "";
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 function openSettings() {
   loadPush();
+  renderResetBlock();
   $("#settings-user").textContent = `Angemeldet als ${state.me.username}`;
   $("#set-name").value = state.me.display_name;
   $("#set-goal").value = state.me.daily_goal;
@@ -2818,6 +3032,11 @@ function bindEvents() {
   $("#fab").addEventListener("click", openAddDialog);
   $("#add-photo").addEventListener("change", onPhotoChosen);
   $("#add-quick-list").addEventListener("click", onQuickClick);
+  bindQuickLongPress();
+  $("#qp-ok").addEventListener("click", onQuickPortionOk);
+  $("#qp-cancel").addEventListener("click", hideQuickPortion);
+  $("#form-reset").addEventListener("submit", onResetSubmit);
+  $("#reset-suggest").addEventListener("click", () => ($("#reset-pw").value = suggestPassword()));
   $("#add-time").addEventListener("input", () => (state.addTouched = true));
   $$('input[name="meal_type"]').forEach((r) => r.addEventListener("change", () => (state.addTouched = true)));
   $("#backup-now").addEventListener("click", onBackupNow);
@@ -2934,7 +3153,7 @@ async function init() {
   loadHousehold();
   registerServiceWorker();
   const params = new URLSearchParams(location.search);
-  if (["woche", "monat", "sicherung"].some((p) => params.has(p))) {
+  if (["woche", "monat", "tag", "sicherung"].some((p) => params.has(p))) {
     openFromUrl(location.href);
     history.replaceState(null, "", "/");
   } else if (state.me.unread_month) {

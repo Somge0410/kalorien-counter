@@ -10,7 +10,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
 from typing import Literal
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -316,9 +316,11 @@ def is_owner(conn: sqlite3.Connection, user: sqlite3.Row) -> bool:
     return user["id"] == conn.execute("SELECT MIN(id) FROM users").fetchone()[0]
 
 
-def require_owner(conn: sqlite3.Connection, user: sqlite3.Row) -> None:
+def require_owner(
+    conn: sqlite3.Connection, user: sqlite3.Row, message: str = "Die Datensicherung verwaltet der zuerst angelegte Benutzer."
+) -> None:
     if not is_owner(conn, user):
-        raise HTTPException(403, "Die Datensicherung verwaltet der zuerst angelegte Benutzer.")
+        raise HTTPException(403, message)
 
 
 def person_name(row: sqlite3.Row) -> str:
@@ -517,6 +519,29 @@ def change_password(
     return {"ok": True}
 
 
+class ResetPasswordIn(BaseModel):
+    new: str = Field(min_length=8, max_length=200)
+
+
+@app.post("/api/users/{user_id}/password")
+def reset_password(
+    user_id: int, body: ResetPasswordIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    """Der Besitzer setzt ein vergessenes Passwort neu. Die Person wird überall abgemeldet; Sperren nach
+    Fehlversuchen werden aufgehoben."""
+    require_owner(conn, user, "Passwörter anderer setzt nur der zuerst angelegte Benutzer.")
+    if user_id == user["id"]:
+        raise HTTPException(400, "Dein eigenes Passwort änderst du unter „Passwort ändern“.")
+    target = conn.execute("SELECT * FROM users WHERE id = ?", (user_id,)).fetchone()
+    if target is None:
+        raise HTTPException(404, "Diesen Benutzer gibt es nicht.")
+    conn.execute("UPDATE users SET password_hash = ? WHERE id = ?", (auth.hash_password(body.new), user_id))
+    conn.commit()
+    limiter.clear()
+    log.info("Passwort von %s durch %s neu gesetzt", target["username"], user["username"])
+    return {"ok": True, "name": person_name(target)}
+
+
 # ---------------------------------------------------------------- KI-Einstellungen
 
 
@@ -556,6 +581,7 @@ def put_ai_settings(body: AISettingsIn, user=Depends(current_user), conn: sqlite
 
 @app.post("/api/meals")
 def create_meal(
+    background: BackgroundTasks,
     photo: UploadFile | None = File(default=None),
     description: str = Form(default=""),
     eaten_at: str = Form(default=""),
@@ -600,12 +626,88 @@ def create_meal(
     meal = get_meal(conn, cur.lastrowid, user["id"])
     run_analysis(conn, meal)
     shared = share_meal(conn, get_meal(conn, meal["id"], user["id"]), user, partner, factor) if partner else None
+    if shared:
+        background.add_task(notify_shared, user["id"], shared["user_id"], shared["meal_id"])
     out = meal_out(conn, get_meal(conn, meal["id"], user["id"]))
     out["shared"] = shared
     return out
 
 
 SHARE_MIN, SHARE_MAX = 0.25, 3.0
+SHARE_NOTE_STARTS = ("Auch bei ", "Gemeinsam gegessen – von ", "Nochmal gegessen mit ")
+
+
+def scaled_values(source: sqlite3.Row, factor: float) -> dict:
+    """Kalorien, Spanne, Nährwerte und Bestandteile einer Mahlzeit × factor (für eine andere Portion)."""
+    same = abs(factor - 1) < 1e-9
+    factor_text = f"{factor:g}".replace(".", ",")
+
+    def scaled(value):
+        return None if value is None else round(value * factor, 1)
+
+    items = json.loads(source["items_json"]) if source["items_json"] else []
+    for item in items:
+        if isinstance(item.get("kcal"), (int, float)):
+            item["kcal"] = round(item["kcal"] * factor)
+        if not same and item.get("portion"):
+            item["portion"] = f"{item['portion']} × {factor_text}"
+    kcal = round(source["kcal"] * factor)
+    return {
+        "kcal": kcal,
+        "kcal_ai": round(source["kcal_ai"] * factor) if source["kcal_ai"] is not None else kcal,
+        "kcal_min": round(source["kcal_min"] * factor) if source["kcal_min"] is not None else None,
+        "kcal_max": round(source["kcal_max"] * factor) if source["kcal_max"] is not None else None,
+        "protein_g": scaled(source["protein_g"]),
+        "carbs_g": scaled(source["carbs_g"]),
+        "fat_g": scaled(source["fat_g"]),
+        "fiber_g": scaled(source["fiber_g"]),
+        "sugar_g": scaled(source["sugar_g"]),
+        "items_json": json.dumps(items, ensure_ascii=False),
+    }
+
+
+def without_share_notes(notes: str | None) -> str | None:
+    """Hinweise wie „Auch bei … eingetragen“ gehören zur ursprünglichen Mahlzeit, nicht zu einer Kopie."""
+    if not notes:
+        return notes
+    parts = [p for p in notes.split("\n\n") if not p.strip().startswith(SHARE_NOTE_STARTS)]
+    return "\n\n".join(parts) or None
+
+
+def notify_shared(owner_id: int, partner_id: int, meal_id: int) -> None:
+    """Mitteilung an den anderen: es wurde etwas für ihn mit eingetragen. Läuft nach der Antwort, mit eigener
+    Verbindung – eine fehlgeschlagene Mitteilung ändert nichts am Eintrag."""
+    conn = db.connect()
+    try:
+        owner = conn.execute("SELECT * FROM users WHERE id = ?", (owner_id,)).fetchone()
+        partner = conn.execute("SELECT * FROM users WHERE id = ?", (partner_id,)).fetchone()
+        meal = conn.execute("SELECT * FROM meals WHERE id = ? AND user_id = ?", (meal_id, partner_id)).fetchone()
+        if owner is None or partner is None or meal is None:
+            return
+        day = meal["eaten_at"][:10]
+        when = parse_day(day)
+        today = date.today()
+        when_text = (
+            "heute" if when == today else "gestern" if when == today - timedelta(days=1) else f"am {when:%d.%m.}"
+        )
+        body = "Tippen zum Ansehen – die Portion lässt sich dort anpassen."
+        if partner["push_details"]:
+            what = meal["dish_name"] or meal["description"] or "Eine Mahlzeit"
+            kcal = f" · {meal['kcal']} kcal" if meal["kcal"] is not None else ""
+            body = f"{what}{kcal} ({when_text}). Tippen zum Ansehen oder Anpassen."
+        result = push.send_to_user(
+            conn,
+            partner_id,
+            f"🍽️ {person_name(owner)} hat etwas für dich eingetragen",
+            body[:180],
+            url=f"/?tag={day}&mahlzeit={meal_id}",
+            tag=f"geteilt-{meal_id}",
+        )
+        log.info("Mitteilung an %s zur geteilten Mahlzeit %s: %s gesendet", partner["username"], meal_id, result["sent"])
+    except Exception:  # Mitteilungen dürfen nie etwas anderes verhindern
+        log.exception("Mitteilung zur geteilten Mahlzeit %s fehlgeschlagen", meal_id)
+    finally:
+        conn.close()
 
 
 def share_partner(conn: sqlite3.Connection, user: sqlite3.Row, user_id) -> sqlite3.Row:
@@ -621,7 +723,6 @@ def share_meal(
     """„Gemeinsam gegessen“: legt die Mahlzeit auch bei `partner` an – mit eigener Portion, ohne neue KI-Schätzung."""
     owner_name, partner_name = person_name(owner), person_name(partner)
     percent = f"{round(factor * 100)} %"
-    factor_text = f"{factor:g}".replace(".", ",")
     same = abs(factor - 1) < 1e-9
     note = f"Gemeinsam gegessen – von {owner_name} mit eingetragen" + (
         "." if same else f", Portion: {percent} von der von {owner_name}."
@@ -633,18 +734,10 @@ def share_meal(
     image_file = images.copy(source["image_file"])
 
     if source["status"] == "ok" and source["kcal"] is not None:
-
-        def scaled(value):
-            return None if value is None else round(value * factor, 1)
-
-        items = json.loads(source["items_json"]) if source["items_json"] else []
-        for item in items:
-            if isinstance(item.get("kcal"), (int, float)):
-                item["kcal"] = round(item["kcal"] * factor)
-            if not same and item.get("portion"):
-                item["portion"] = f"{item['portion']} × {factor_text}"
-        notes = (source["ai_notes"] + "\n\n" if source["ai_notes"] else "") + note
-        kcal = round(source["kcal"] * factor)
+        values = scaled_values(source, factor)
+        base_notes = without_share_notes(source["ai_notes"])
+        notes = (base_notes + "\n\n" if base_notes else "") + note
+        kcal = values["kcal"]
         cur = conn.execute(
             """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, is_food,
                                   dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
@@ -659,16 +752,16 @@ def share_meal(
                 source["is_food"],
                 source["dish_name"],
                 kcal,
-                round(source["kcal_ai"] * factor) if source["kcal_ai"] is not None else kcal,
-                round(source["kcal_min"] * factor) if source["kcal_min"] is not None else None,
-                round(source["kcal_max"] * factor) if source["kcal_max"] is not None else None,
-                scaled(source["protein_g"]),
-                scaled(source["carbs_g"]),
-                scaled(source["fat_g"]),
-                scaled(source["fiber_g"]),
-                scaled(source["sugar_g"]),
+                values["kcal_ai"],
+                values["kcal_min"],
+                values["kcal_max"],
+                values["protein_g"],
+                values["carbs_g"],
+                values["fat_g"],
+                values["fiber_g"],
+                values["sugar_g"],
                 source["confidence"],
-                json.dumps(items, ensure_ascii=False),
+                values["items_json"],
                 notes,
                 source["ai_model"],
                 source["id"],
@@ -728,7 +821,11 @@ def already_shared(conn: sqlite3.Connection, source: sqlite3.Row, partner: sqlit
 
 @app.post("/api/meals/{meal_id}/share")
 def share_existing_meal(
-    meal_id: int, body: ShareIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+    meal_id: int,
+    body: ShareIn,
+    background: BackgroundTasks,
+    user=Depends(current_user),
+    conn: sqlite3.Connection = Depends(db.get_db),
 ):
     """„Gemeinsam gegessen“ nachträglich: eine gespeicherte Mahlzeit auch bei jemand anderem eintragen."""
     source = get_meal(conn, meal_id, user["id"])
@@ -739,6 +836,7 @@ def share_existing_meal(
     if reason:
         raise HTTPException(409, reason)
     shared = share_meal(conn, source, user, partner, round(body.factor, 2))
+    background.add_task(notify_shared, user["id"], shared["user_id"], shared["meal_id"])
     out = meal_out(conn, get_meal(conn, meal_id, user["id"]))
     out["shared"] = shared
     return out
@@ -803,6 +901,7 @@ def reanalyze_meal(
 class RepeatIn(BaseModel):
     eaten_at: str | None = None
     meal_type: str | None = None
+    factor: float = Field(default=1, ge=SHARE_MIN, le=SHARE_MAX)  # Portion im Vergleich zur Vorlage
 
 
 # ---------------------------------------------------------------- Verpackungen (Barcode)
@@ -917,7 +1016,10 @@ def insert_product_meal(
 
 @app.post("/api/meals/product")
 def create_product_meal(
-    body: ProductMealIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+    body: ProductMealIn,
+    background: BackgroundTasks,
+    user=Depends(current_user),
+    conn: sqlite3.Connection = Depends(db.get_db),
 ):
     """Mahlzeit aus einer Packung: Nährwerte von Open Food Facts × Menge, ohne KI."""
     code = products.clean_code(body.code)
@@ -952,6 +1054,8 @@ def create_product_meal(
         )
         shared = {"user_id": partner["id"], "name": person_name(partner), "meal_id": partner_id, "kcal": partner_kcal}
     conn.commit()
+    if shared:
+        background.add_task(notify_shared, user["id"], partner["id"], shared["meal_id"])
     out = meal_out(conn, get_meal(conn, meal_id, user["id"]))
     out["shared"] = shared
     return out
@@ -1201,16 +1305,38 @@ def repeat_meal(
     if eaten_at is None:
         raise HTTPException(400, "Ungültiger Zeitpunkt.")
     meal_type = body.meal_type if body.meal_type in MEAL_TYPES else guess_meal_type(eaten_at)
+    factor = round(body.factor, 2)
+    values = scaled_values(source, factor)
+    notes = without_share_notes(source["ai_notes"])
+    if abs(factor - 1) > 1e-9:
+        when = parse_day(source["eaten_at"][:10])
+        portion = f"Nochmal gegessen mit {round(factor * 100)} % der Portion vom {when:%d.%m.}."
+        notes = f"{notes}\n\n{portion}" if notes else portion
     image_file = images.copy(source["image_file"])
     cur = conn.execute(
         """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, is_food,
                               dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
                               fiber_g, sugar_g, confidence, items_json, ai_notes, ai_model, recipe_id)
            SELECT user_id, ?, ?, description, ?, 'ok', is_food,
-                  dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
-                  fiber_g, sugar_g, confidence, items_json, ai_notes, ai_model, recipe_id
+                  dish_name, ?, ?, ?, ?, ?, ?, ?, ?, ?, confidence, ?, ?, ai_model, recipe_id
            FROM meals WHERE id = ?""",
-        (eaten_at, meal_type, image_file, meal_id),
+        (
+            eaten_at,
+            meal_type,
+            image_file,
+            values["kcal"],
+            values["kcal_ai"],
+            values["kcal_min"],
+            values["kcal_max"],
+            values["protein_g"],
+            values["carbs_g"],
+            values["fat_g"],
+            values["fiber_g"],
+            values["sugar_g"],
+            values["items_json"],
+            notes,
+            meal_id,
+        ),
     )
     conn.commit()
     return meal_out(conn, get_meal(conn, cur.lastrowid, user["id"]))
@@ -1290,8 +1416,14 @@ def day_view(day: str, user=Depends(current_user), conn: sqlite3.Connection = De
     meals = [meal_out(conn, r) for r in rows]
     counted = [m for m in meals if m["kcal"] is not None]
     summary = energy.summarize(conn, user, d, 1)
+    budget = None
+    if d == date.today() and d.weekday() > 0:  # montags wäre es dasselbe wie das Tagesziel
+        monday = d - timedelta(days=d.weekday())
+        budget = energy.week_budget(energy.summarize(conn, user, monday, 7)["days"], user["daily_goal"])
     return {
         "date": d.isoformat(),
+        "week_budget": budget,
+        "health_unusual": health.unusual(conn, user["id"], d),
         "goal": user["daily_goal"],
         "protein_goal": user["protein_goal_g"],
         "total_kcal": sum(m["kcal"] for m in counted),
@@ -1377,7 +1509,10 @@ async def import_health(request: Request, conn: sqlite3.Connection = Depends(db.
     message = f"Gespeichert für {day:%d.%m.}: " + ", ".join(parts)
     if notes:
         message += " (" + " ".join(notes) + ")"
-    return {"ok": True, "date": day.isoformat(), "saved": values, "message": message}
+    found = health.unusual(conn, user["id"], day)
+    if found:
+        message += " " + health.unusual_text(found)
+    return {"ok": True, "date": day.isoformat(), "saved": values, "message": message, "unusual": found}
 
 
 # ---------------------------------------------------------------- Wochenbericht
@@ -1397,6 +1532,7 @@ def week_out(conn: sqlite3.Connection, user: sqlite3.Row, monday: date, mark_see
         "is_current": monday == reports.week_start(today),
         "is_future": monday > today,
         "goal": user["daily_goal"],
+        "budget": energy.week_budget(stats["days"], user["daily_goal"]) if monday <= today else None,
         "protein_goal": user["protein_goal_g"],
         "stats": stats,
         "report": reports.out(row),

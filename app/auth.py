@@ -92,3 +92,8 @@ class LoginLimiter:
     def reset(self, key: str) -> None:
         with self._lock:
             self._failures.pop(key, None)
+
+    def clear(self) -> None:
+        """Hebt alle Sperren auf (z. B. nachdem ein Passwort neu gesetzt wurde)."""
+        with self._lock:
+            self._failures.clear()

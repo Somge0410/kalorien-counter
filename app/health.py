@@ -3,6 +3,7 @@
 import math
 import re
 import sqlite3
+import statistics
 from datetime import date, timedelta
 
 # Feld -> (erlaubter Bereich, ganze Zahl?)
@@ -58,6 +59,46 @@ def save(conn: sqlite3.Connection, user_id: int, day: date, values: dict, source
         (user_id, day.isoformat()),
     )
     conn.commit()
+
+
+# Ungewöhnlich hoch: mindestens so viel mal der übliche Wert (Median der letzten 4 Wochen) und über dem Minimum.
+# Typischer Grund: Der Kurzbefehl zählt iPhone und Apple Watch zusammen – dann ist es etwa doppelt so viel.
+UNUSUAL = {"steps": (1.8, 15000), "active_kcal": (1.8, 800)}
+UNUSUAL_HISTORY_DAYS = 28
+UNUSUAL_MIN_DAYS = 5
+
+
+def unusual(conn: sqlite3.Connection, user_id: int, day: date) -> list[dict]:
+    """Werte vom Kurzbefehl, die weit über dem Üblichen liegen. Von Hand eingetragene Werte zählen als gewollt."""
+    row = conn.execute("SELECT * FROM health_days WHERE user_id = ? AND day = ?", (user_id, day.isoformat())).fetchone()
+    if row is None or row["source"] != "kurzbefehl":
+        return []
+    past = conn.execute(
+        "SELECT * FROM health_days WHERE user_id = ? AND day >= ? AND day < ?",
+        (user_id, (day - timedelta(days=UNUSUAL_HISTORY_DAYS)).isoformat(), day.isoformat()),
+    ).fetchall()
+    found = []
+    for key, (factor, minimum) in UNUSUAL.items():
+        value = row[key]
+        history = [r[key] for r in past if r[key]]
+        if not value or len(history) < UNUSUAL_MIN_DAYS:
+            continue
+        typical = statistics.median(history)
+        if value >= minimum and value >= factor * typical:
+            found.append({"field": key, "value": value, "typical": round(typical)})
+    return found
+
+
+def unusual_text(found: list[dict]) -> str:
+    """Kurzer Hinweis für die Antwort an den Kurzbefehl."""
+    names = {"steps": "Schritte", "active_kcal": "kcal aktive Energie"}
+    parts = [
+        f"{item['value']:,} {names[item['field']]} (sonst etwa {item['typical']:,})".replace(",", ".") for item in found
+    ]
+    return (
+        "⚠️ Ungewöhnlich hoch: " + ", ".join(parts) + ". Zählt der Kurzbefehl iPhone und Apple Watch doppelt? "
+        "Dann in „Health-Beispiele suchen“ nach Quelle filtern (siehe Anleitung)."
+    )
 
 
 def latest_weight(conn: sqlite3.Connection, user_id: int) -> float | None:

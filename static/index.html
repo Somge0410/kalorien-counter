@@ -150,6 +150,14 @@
         </div>
         <div id="pick-recent">
           <div class="quick-list" id="add-quick-list"></div>
+          <div class="share-panel quick-portion" id="quick-portion" hidden>
+            <span class="share-label"><b id="qp-name"></b> · Portion im Vergleich zu sonst</span>
+            <div class="chips" id="qp-factors"></div>
+            <div class="qp-actions">
+              <button type="button" class="btn secondary" id="qp-cancel">Abbrechen</button>
+              <button type="button" class="btn primary" id="qp-ok">Eintragen</button>
+            </div>
+          </div>
           <p class="quick-hint" id="add-quick-hint">Antippen trägt das Gericht sofort noch einmal ein – ohne KI.</p>
         </div>
         <div id="pick-fav" hidden>
@@ -523,6 +531,27 @@
           <input type="password" id="pw-new" autocomplete="new-password" minlength="8" required>
         </label>
         <button type="submit" class="btn secondary">Passwort ändern</button>
+      </form>
+    </details>
+
+    <details class="block" id="reset-block" hidden>
+      <summary>Passwort für jemand anderen neu setzen</summary>
+      <form id="form-reset" class="stack">
+        <label class="field">
+          <span>Für</span>
+          <select id="reset-user"></select>
+        </label>
+        <label class="field">
+          <span>Neues Passwort (mind. 8 Zeichen)</span>
+          <span class="input-row">
+            <input type="text" id="reset-pw" autocomplete="off" autocapitalize="off" spellcheck="false"
+              minlength="8" maxlength="200" required>
+            <button type="button" class="btn secondary small" id="reset-suggest">Vorschlag</button>
+          </span>
+        </label>
+        <p class="hint">Danach ist die Person auf allen Geräten abgemeldet und meldet sich mit dem neuen Passwort
+          an. Eine Sperre wegen zu vieler Fehlversuche wird dabei aufgehoben.</p>
+        <button type="submit" class="btn secondary">Passwort neu setzen</button>
       </form>
     </details>
 

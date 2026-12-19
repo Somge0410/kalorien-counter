@@ -150,6 +150,35 @@ def _avg(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
+def week_budget(days: list[dict], goal: int) -> dict:
+    """Wochenbudget: Tagesziel × 7. Tage ohne oder mit offensichtlich unvollständigen Einträgen zählen mit dem
+    Tagesziel – sonst würde Vergessenes das Budget für den Rest der Woche aufblähen."""
+    used = today_intake = days_left = assumed = 0
+    for d in days:
+        if d["status"] == "zukunft":
+            days_left += 1
+        elif d["status"] == "heute":
+            days_left += 1
+            today_intake = d["intake"]
+        elif d["status"] in ("fehlt", "unvollstaendig"):
+            used += goal
+            assumed += 1
+        else:
+            used += d["intake"]
+    budget = goal * len(days)
+    remaining = budget - used  # für heute und die restlichen Tage
+    per_day = round(remaining / days_left) if days_left else None
+    return {
+        "budget": budget,
+        "used": used + today_intake,
+        "remaining": remaining - today_intake,
+        "days_left": days_left,
+        "per_day": per_day,
+        "today_left": per_day - today_intake if per_day is not None else None,
+        "assumed_days": assumed,
+    }
+
+
 def day_fraction(today: date, now: datetime) -> float:
     """Wie viel vom Tag schon vorbei ist (0 bis 1)."""
     seconds = (now - datetime.combine(today, time())).total_seconds()

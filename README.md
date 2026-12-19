@@ -8,13 +8,15 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 🔢 Schätzung mit Kalorien, Spanne, Eiweiß/Kohlenhydraten/Fett, Ballaststoffen und Zucker und den
   einzelnen Bestandteilen
 - ✏️ Werte korrigieren oder mit einem Hinweis neu schätzen lassen
-- 🔁 Kürzlich Gegessenes mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten
+- 🔁 Kürzlich Gegessenes mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten, auf Wunsch
+  mit anderer Portion, mit „Rückgängig“
 - ▥ Verpacktes per Barcode: genaue Nährwerte von Open Food Facts, ohne KI-Kosten
 - ⭐ Favoriten: eigene Gerichte aus Zutaten speichern, beim Eintragen die Mengen mit +/−
   anpassen – die App rechnet selbst, ohne KI-Kosten
 - 🍽️ Gemeinsam gegessen: einmal eintragen (Foto oder Barcode), bei beiden speichern – jeder mit
   eigener Portion, auch nachträglich
 - 🎯 Kalorienziel aus dem echten Verbrauch ausrechnen lassen, Eiweißziel mit Fortschrittsbalken
+- 📅 Wochenbudget: das Kalorienziel über die ganze Woche – was heute noch drin ist
 - 📅 Tagesansicht mit Kalorienziel, Verlauf der letzten 30 Tage, CSV-Export für Excel
 - ⚖️ Gewichtsverlauf: gewogenes Gewicht neben dem, was die Kalorienbilanz erwarten lässt; dazu
   Körperfett und Magermasse von der Waage mit 7-Tage-Durchschnitt
@@ -26,8 +28,8 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 🗓️ Monatlicher KI-Bericht: Wie haben sich Essen und Bewegung gegenüber den Vormonaten verändert,
   und was bedeutet das für die Gesundheit – im Guten wie im Schlechten
 - 💾 Automatische Datensicherung jede Nacht, dazu Download als ZIP
-- 🔔 Mitteilung aufs Handy, sobald ein Wochen- oder Monatsbericht fertig ist – und eine Warnung,
-  falls die nächtliche Sicherung fehlschlägt
+- 🔔 Mitteilung aufs Handy, sobald ein Wochen- oder Monatsbericht fertig ist, wenn jemand etwas für
+  dich mit eingetragen hat – und eine Warnung, falls die nächtliche Sicherung fehlschlägt
 - 💶 Ungefähre KI-Kosten pro Monat und pro Mahlzeit
 - 📱 Läuft im Handy-Browser und lässt sich wie eine App auf den Homescreen legen
 
@@ -139,7 +141,8 @@ eingeschaltet ist – am besten genau diese Adresse auf den Homescreen legen.
 
 Hinweis: Über Tailscale kommen alle Anmeldungen für die App scheinbar von derselben Adresse.
 Vertippt sich jemand 5-mal beim Passwort, ist der Login für 15 Minuten für beide gesperrt –
-sofort aufheben mit `sudo systemctl restart kalorien`.
+sofort aufheben mit `sudo systemctl restart kalorien` oder indem der zuerst angelegte Benutzer in der App
+das Passwort neu setzt (siehe unten).
 
 ## Benutzer verwalten
 
@@ -155,6 +158,11 @@ Auf dem Pi im Ordner `~/kalorien`:
 
 Kalorienziel, Anzeigename und Passwort kann jeder auch selbst in der App ändern
 (Kreis mit Anfangsbuchstaben oben rechts).
+
+**Passwort vergessen?** Der zuerst angelegte Benutzer kann es in der App neu setzen: Einstellungen →
+*Passwort für jemand anderen neu setzen* → Person wählen, ein neues Passwort eintippen oder auf
+*Vorschlag* tippen und *Passwort neu setzen*. Die Person ist danach auf allen Geräten abgemeldet und
+meldet sich mit dem neuen Passwort an; eine Sperre wegen Fehlversuchen ist damit auch aufgehoben.
 
 ## Verbrauch, Aktivität und Gewicht
 
@@ -278,6 +286,9 @@ Gut zu wissen:
 - „Gruppieren nach: Tag“ liefert die Tagessumme wie in der Health-App. Sind die Werte in der
   Kalorien-App etwa doppelt so hoch wie in Health (iPhone und Apple Watch zählen beide), bei
   „Health-Messungen suchen“ zusätzlich den Filter **Quelle ist** *Apple Watch* setzen.
+  Die App merkt so etwas: Liegen Schritte oder aktive Energie vom Kurzbefehl bei fast dem Doppelten
+  des Üblichen (Mittel der letzten 4 Wochen), steht in der Tagesansicht ein Hinweis „⚠️ Ungewöhnlich
+  hoch“, und die Antwort an den Kurzbefehl sagt es auch. Von Hand eingetragene Werte gelten als gewollt.
 - Ist das iPhone im Moment der Automation gesperrt, gibt iOS die Health-Daten manchmal nicht
   heraus. Dann kommen leere Werte an, und die App ignoriert sie (es wird nichts überschrieben).
   Den Kurzbefehl einfach später von Hand starten – jeder Lauf ersetzt die Werte von heute.
@@ -290,6 +301,8 @@ Oben im Dialog „Mahlzeit erfassen“ gibt es zwei Reiter:
 
 - **🕘 Kürzlich gegessen**: die letzten Gerichte, das Neueste zuerst („· 3×“ = so oft in den
   letzten 90 Tagen). Antippen trägt das Gericht sofort noch einmal ein – ohne Foto und ohne KI.
+  **Lange drücken** (am PC: Rechtsklick) öffnet die Portionswahl: ½, ¾, wie sonst, 1¼, 1½ oder 2×.
+  Danach steht unten kurz **Rückgängig** – falls man aus Versehen getippt hat.
 - **⭐ Favoriten**: nur die gespeicherten Gerichte. Antippen öffnet sie zum Anpassen der Mengen.
 
 Die App merkt sich, welcher Reiter zuletzt offen war.
@@ -335,6 +348,21 @@ eigene Tagebuch. Dort lässt sie sich wie jede andere korrigieren oder löschen.
   tippen, die Portion wählen und *Eintragen*. Danach steht dort „Auch bei … eingetragen“, und
   dieselbe Mahlzeit lässt sich nicht versehentlich ein zweites Mal teilen. Löscht der andere seine
   Kopie, geht es wieder.
+- **Mitteilung:** Wer Mitteilungen eingeschaltet hat, bekommt eine, sobald der andere etwas für ihn
+  mit eingetragen hat („🍽️ … hat etwas für dich eingetragen“). Antippen öffnet die Mahlzeit,
+  dort lässt sich die Portion anpassen.
+
+## Wochenbudget
+
+Ab Dienstag steht in der Tagesansicht unter dem Ring, was laut **Wochenbudget** heute noch drin ist:
+das Tagesziel × 7, minus was seit Montag gegessen wurde, gleichmäßig verteilt auf die restlichen Tage
+bis Sonntag. Wer unter der Woche etwas weniger isst, hat am Wochenende mehr Spielraum – und
+umgekehrt. Der Ring zeigt weiter das normale Tagesziel.
+
+- Tage ohne Einträge oder mit offensichtlich unvollständigen Einträgen zählen mit dem Tagesziel,
+  damit Vergessenes das Budget nicht aufbläht.
+- Unter *Woche* steht das Wochenbudget mit Balken: wie viel gegessen ist und wie viel noch übrig ist
+  bzw. am Ende, ob die Woche darunter oder darüber lag.
 
 ## Ziele
 
