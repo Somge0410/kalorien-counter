@@ -870,18 +870,33 @@ details.explain p { margin: 8px 0 0; font-size: 0.85rem; color: var(--muted); li
 .quick-portion .chips small { font-size: 0.7rem; font-weight: 500; color: var(--muted); }
 .qp-actions { display: grid; grid-template-columns: 1fr 1.6fr; gap: 10px; }
 
-/* Wochenbudget */
-.week-budget { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
-  gap: 2px 10px; padding-top: 12px; border-top: 1px solid var(--line); font-size: 0.9rem; }
-.week-budget b { color: var(--accent-strong); }
-.week-budget.over b { color: var(--warn); }
-.week-budget .wb-sub { font-size: 0.78rem; color: var(--muted); }
-.wb-week { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; }
-.wb-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; font-size: 0.9rem; }
+/* Wochenbudget (nur unter „Woche“, bewusst unauffällig) */
+.wb-week { display: flex; flex-direction: column; gap: 5px; margin-top: 14px; font-size: 0.82rem; color: var(--muted); }
+.wb-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 10px; }
 .wb-head span { white-space: nowrap; }
-.wb-week .pg-bar i { background: var(--accent); }
-.wb-week.over .pg-bar i { background: var(--warn); }
-.wb-week.over .wb-head b { color: var(--warn); }
+.wb-head span:first-child { font-weight: 600; color: var(--text); }
+.wb-head small { font-weight: 400; color: var(--muted); }
+.wb-bar { height: 4px; border-radius: 2px; background: var(--soft); overflow: hidden; }
+.wb-bar i { display: block; height: 100%; border-radius: 2px; background: var(--muted); opacity: 0.6; }
+.wb-week.over .wb-bar i { background: var(--warn); opacity: 1; }
+.wb-week p { margin: 0; line-height: 1.4; }
+
+/* Zielgewicht in der Gewichtskarte */
+.target { display: flex; flex-direction: column; gap: 6px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.target .target-set { align-self: flex-start; padding: 0; }
+.target-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; width: 100%;
+  border: 0; padding: 0; background: none; color: var(--text); font: inherit; font-size: 0.92rem; text-align: left; }
+.target-head .muted { font-size: 0.82rem; }
+.target-bar { height: 5px; }
+.target-bar i { background: var(--accent); }
+.target-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 0.82rem; }
+.target-row > span:first-child { color: var(--muted); }
+.target-row small { font-size: 0.75rem; opacity: 0.85; }
+.target-row > span:first-child { min-width: 0; }
+.target-row b, .target-row .muted { font-weight: 600; text-align: right; white-space: nowrap; }
+.target-row .muted { font-weight: 400; }
+.target-row b.good { color: var(--accent-strong); }
+.target-row b.bad { color: var(--warn); }
 
 /* Hinweis auf ungewöhnlich hohe Health-Werte */
 details.unusual { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--soft); font-size: 0.85rem; }

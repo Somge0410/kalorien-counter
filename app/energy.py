@@ -86,6 +86,105 @@ def suggest_goals(conn: sqlite3.Connection, user: sqlite3.Row, today: date | Non
     return result
 
 
+# Prognose zum Zielgewicht
+FORECAST_DAYS = 28  # Essen und Verbrauch der letzten 4 Wochen
+FORECAST_MIN_DAYS = 7  # so viele vollständig erfasste Tage braucht die Prognose „so wie du isst“
+FORECAST_MAX_DAYS = 3 * 365
+RESTING_PER_KG = 10  # Grundumsatz ändert sich um etwa 10 kcal pro kg Körpergewicht (Mifflin-St Jeor)
+
+
+def current_weight(conn: sqlite3.Connection, user_id: int, today: date) -> float | None:
+    """Gewicht jetzt: Ø der Messungen der letzten 7 Tage (glättet Wasserschwankungen), sonst die letzte."""
+    rows = conn.execute(
+        "SELECT weight_kg FROM health_days WHERE user_id = ? AND weight_kg IS NOT NULL AND day > ? AND day <= ?",
+        (user_id, (today - timedelta(days=7)).isoformat(), today.isoformat()),
+    ).fetchall()
+    if rows:
+        return round(sum(r["weight_kg"] for r in rows) / len(rows), 1)
+    return health.latest_weight(conn, user_id)
+
+
+def _scenario(intake: float, base: float, per_kg: float, current: float, target: float, today: date) -> dict:
+    """Wohin das Gewicht geht, wenn man jeden Tag `intake` kcal isst.
+
+    Mit dem Gewicht sinkt (oder steigt) auch der Verbrauch – um `per_kg` kcal pro kg. Das Gewicht nähert sich
+    deshalb einem Gleichgewicht, bei dem Essen und Verbrauch gleich sind:
+        w(t) = w_gl + (w_jetzt − w_gl) · e^(−t/τ)   mit τ = 7.700 / per_kg Tagen.
+    """
+    surplus = intake * (1 - DIGESTION_SHARE) - base  # kcal pro Tag beim jetzigen Gewicht
+    pace = surplus * 7 / KCAL_PER_KG
+    equilibrium = current + surplus / per_kg
+    out = {
+        "intake": round(intake),
+        "pace_kg_week": round(pace, 2),
+        "equilibrium_kg": round(equilibrium, 1),
+        "reach_on": None,
+    }
+    toward = (target - current) * pace > 0
+    ratio = (target - equilibrium) / (current - equilibrium) if abs(current - equilibrium) > 1e-9 else 0
+    if toward and 0 < ratio < 1:
+        days = -KCAL_PER_KG / per_kg * math.log(ratio)
+        if days <= FORECAST_MAX_DAYS:
+            out["kind"] = "reach"
+            out["reach_on"] = (today + timedelta(days=max(1, round(days)))).isoformat()
+        else:
+            out["kind"] = "far"
+    elif toward:
+        out["kind"] = "plateau"  # geht in die richtige Richtung, pendelt sich aber vor dem Ziel ein
+    elif abs(pace) < 0.05:
+        out["kind"] = "flat"
+    else:
+        out["kind"] = "away"
+    return out
+
+
+def target_forecast(conn: sqlite3.Connection, user: sqlite3.Row, today: date | None = None) -> dict | None:
+    """Zielgewicht: Fortschritt und wann es erreicht wäre – so wie zuletzt gegessen und mit dem Kalorienziel."""
+    target = user["target_weight_kg"]
+    if target is None:
+        return None
+    today = today or date.today()
+    latest = health.latest_weight(conn, user["id"])  # angezeigt wird das letzte Wiegen (wie in der Kachel daneben)
+    current = current_weight(conn, user["id"], today)  # gerechnet wird mit dem Ø der letzten Woche
+    result = {
+        "target_kg": target,
+        "start_kg": user["target_start_kg"],
+        "set_on": user["target_set_on"],
+        "latest_kg": latest,
+        "current_kg": current,
+        "scenarios": {},
+    }
+    if latest is None or current is None:
+        result["missing"] = "weight"
+        return result
+    start = user["target_start_kg"] if user["target_start_kg"] is not None else latest
+    losing = target < start if abs(target - start) > 1e-9 else target < latest
+    result["remaining_kg"] = round(abs(target - latest), 1)
+    result["losing"] = losing
+    result["reached"] = latest <= target if losing else latest >= target
+    if abs(start - target) > 0.05:
+        result["progress"] = max(0.0, min(1.0, (start - latest) / (start - target)))
+    if result["reached"]:
+        return result
+
+    summary = summarize(conn, user, today - timedelta(days=FORECAST_DAYS), FORECAST_DAYS, today=today)
+    past = [d for d in summary["days"] if d["expenditure"] is not None]
+    if summary["profile_missing"] or not past:
+        result["missing"] = "profile"
+        return result
+    base = sum(d["resting_kcal"] + d["active_kcal"] for d in past) / len(past)
+    # Ist die Aktivität geschätzt (Anteil vom Grundumsatz), ändert sie sich mit dem Gewicht mit
+    estimated = sum(1 for d in past if not d["active_measured"]) > len(past) / 2
+    per_kg = RESTING_PER_KG * (1 + DEFAULT_ACTIVE_SHARE) if estimated else RESTING_PER_KG
+    complete = [d for d in past if d["status"] == "ok"]
+    result["complete_days"] = len(complete)
+    if len(complete) >= FORECAST_MIN_DAYS:
+        intake = sum(d["intake"] for d in complete) / len(complete)
+        result["scenarios"]["eating"] = _scenario(intake, base, per_kg, current, target, today)
+    result["scenarios"]["goal"] = _scenario(user["daily_goal"], base, per_kg, current, target, today)
+    return result
+
+
 def weight_trend(conn: sqlite3.Connection, user: sqlite3.Row, days: int = 90, today: date | None = None) -> dict:
     """Gewogenes Gewicht neben dem Gewicht, das sich aus der Kalorienbilanz ergäbe.
 

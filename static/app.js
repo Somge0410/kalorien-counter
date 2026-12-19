@@ -292,26 +292,7 @@ function renderSummary(data) {
         ${fiberRows ? `<div class="macro"><i class="dot-fiber"></i><span>Ballaststoffe</span><b>${fiberRows.prefix}${fmt(data.fiber_g)} g</b></div>` : ""}
       </div>
       ${proteinBar}
-    </div>
-    ${weekBudgetLine(data.week_budget)}`;
-}
-
-/* Wochenbudget (ab Dienstag): Tagesziel × 7 – was heute laut Woche noch drin ist */
-function weekBudgetLine(b) {
-  if (!b) return "";
-  const weekday = (b.days_left > 1 ? `Ø ${fmt(b.per_day)} kcal pro Tag bis Sonntag` : "letzter Tag der Woche");
-  let main;
-  if (b.per_day <= 0) {
-    main = `Wochenbudget schon aufgebraucht – <b>${fmt(-b.remaining)} kcal</b> drüber`;
-  } else if (b.today_left >= 0) {
-    main = `Wochenbudget: heute noch <b>${fmt(b.today_left)} kcal</b>`;
-  } else {
-    main = `Wochenbudget: heute <b>${fmt(-b.today_left)} kcal</b> drüber`;
-  }
-  const over = b.per_day <= 0 || b.today_left < 0;
-  return `<div class="week-budget ${over ? "over" : ""}"><span class="wb-main">📅 ${main}</span>${
-    b.per_day > 0 ? `<span class="wb-sub">${weekday}</span>` : ""
-  }</div>`;
+    </div>`;
 }
 
 /* Ungewöhnlich viele Schritte / aktive Energie vom Kurzbefehl – meist zählen iPhone und Watch doppelt */
@@ -1811,10 +1792,69 @@ function trendSvg({ points: all, lines = [], dots = [], label, minSpan = 2, heig
 }
 
 /* Gewicht: gewogen (Punkte) und laut Kalorienbilanz (gestrichelt) */
+/* „Anfang/Mitte/Ende März“ – eine Prognose ist nie auf den Tag genau */
+function roughDate(day) {
+  const d = parseDay(day);
+  const part = d.getDate() <= 10 ? "Anfang" : d.getDate() <= 20 ? "Mitte" : "Ende";
+  const month = d.toLocaleDateString("de-DE", { month: "long" });
+  return `${part} ${month}${d.getFullYear() !== new Date().getFullYear() ? ` ${d.getFullYear()}` : ""}`;
+}
+
+function forecastText(s) {
+  if (s.kind === "reach") return { text: roughDate(s.reach_on), cls: "good" };
+  if (s.kind === "plateau") return { text: `pendelt sich bei ${fmt1(s.equilibrium_kg)} kg ein`, cls: "" };
+  if (s.kind === "far") return { text: "erst in über 3 Jahren", cls: "" };
+  if (s.kind === "flat") return { text: "Gewicht bleibt etwa gleich", cls: "" };
+  return { text: `eher weg vom Ziel (${signedKg(s.pace_kg_week)}/Woche)`, cls: "bad" };
+}
+
+function renderTarget(t) {
+  const el = $("#weight-target");
+  el.hidden = false;
+  if (!t) {
+    el.innerHTML = '<button type="button" class="link-btn target-set" data-action="target">🎯 Zielgewicht festlegen</button>';
+    return;
+  }
+  const head = t.reached
+    ? `<span>🎯 Ziel <b>${fmt1(t.target_kg)} kg</b> erreicht 🎉</span>`
+    : `<span>🎯 Ziel <b>${fmt1(t.target_kg)} kg</b></span>${
+        t.remaining_kg != null ? `<span class="muted">noch ${fmt1(t.remaining_kg)} kg</span>` : ""
+      }`;
+  const bar = t.progress != null || t.reached
+    ? `<div class="pg-bar target-bar"><i style="width:${((t.reached ? 1 : t.progress) * 100).toFixed(1)}%"></i></div>`
+    : "";
+  const row = (label, sub, result) =>
+    `<div class="target-row"><span>${label}${sub ? ` <small>${sub}</small>` : ""}</span>${result}</div>`;
+  let rows = "";
+  if (!t.reached) {
+    if (t.missing === "weight") {
+      rows = row("Für die Prognose fehlt dein Gewicht", "", "");
+    } else if (t.missing === "profile") {
+      rows = row("Für die Prognose fehlen Körperdaten", "Einstellungen", "");
+    } else {
+      const eat = t.scenarios.eating;
+      const goal = t.scenarios.goal;
+      const show = (s) => {
+        const f = forecastText(s);
+        return `<b class="${f.cls}">${esc(f.text)}</b>`;
+      };
+      rows += eat
+        ? row("So wie du isst", `Ø ${fmt(eat.intake)} kcal`, show(eat))
+        : row("So wie du isst", "", '<span class="muted">noch zu wenige Tage erfasst</span>');
+      rows += row("Mit Kalorienziel", `${fmt(goal.intake)} kcal`, show(goal));
+    }
+  }
+  el.innerHTML = `
+    <button type="button" class="target-head" data-action="target" aria-label="Zielgewicht ändern">${head}</button>
+    ${bar}${rows}`;
+}
+
 function renderWeight(data) {
   const chart = $("#weight-chart");
   const hint = $("#weight-hint");
   const empty = !data.measured_count;
+  if (empty) $("#weight-target").hidden = true;
+  else renderTarget(data.target);
   $("#weight-empty").hidden = !empty;
   $("#weight-explain").hidden = empty;
   $("#weight-stats").hidden = empty;
@@ -1863,7 +1903,25 @@ function renderWeight(data) {
     text = "Ab dem zweiten Wiegen siehst du hier, wie sich dein Gewicht im Vergleich zur Rechnung entwickelt.";
   }
   if (data.profile_missing) text += " Für die berechnete Linie fehlen noch Körperdaten (Einstellungen).";
+  if (data.target) {
+    text +=
+      " 🎯 Die Prognose zum Zielgewicht rechnet mit deinem Essen der letzten 4 Wochen (nur vollständig erfasste " +
+      "Tage) bzw. mit deinem Kalorienziel und mit deinem Verbrauch. Weil der Verbrauch mit dem Gewicht etwas " +
+      "sinkt, wird es zum Ende hin langsamer – isst man immer gleich viel, pendelt sich das Gewicht irgendwo ein. " +
+      "Zeigt die Waage über Wochen weniger Veränderung als die Rechnung, ist auch die Prognose zu optimistisch. " +
+      "Ziel ändern: auf „🎯 Ziel“ tippen.";
+  }
   hint.textContent = text;
+}
+
+/* Zielgewicht festlegen oder ändern: in den Einstellungen bei den Körperdaten */
+function openTargetSetting() {
+  openSettings();
+  setTimeout(() => {
+    const input = $("#body-target");
+    input.scrollIntoView({ block: "center", behavior: "smooth" });
+    input.focus({ preventScroll: true });
+  }, 300);
 }
 
 /* Körperfett und Magermasse von der Waage: einzelne Messungen (Punkte) und Ø 7 Tage (Linie) */
@@ -2064,20 +2122,20 @@ function renderWeek(data) {
   let budget = "";
   if (b && !data.is_future) {
     const pct = Math.min(100, (b.used / b.budget) * 100);
-    const text = data.is_current
-      ? b.remaining >= 0
-        ? `noch <b>${fmt(b.remaining)} kcal</b> für ${b.days_left === 1 ? "heute" : `${b.days_left} Tage (Ø ${fmt(b.remaining / b.days_left)})`}`
-        : `<b>${fmt(-b.remaining)} kcal</b> drüber`
-      : b.remaining >= 0
-        ? `<b>${fmt(b.remaining)} kcal</b> darunter ✓`
-        : `<b>${fmt(-b.remaining)} kcal</b> drüber`;
+    let text;
+    if (b.remaining < 0) text = `${fmt(-b.remaining)} kcal über dem Wochenbudget.`;
+    else if (!data.is_current) text = `${fmt(b.remaining)} kcal unter dem Wochenbudget ✓`;
+    else if (b.days_left === 1) text = `Für heute bleiben ${fmt(b.remaining)} kcal.`;
+    else text = `Für heute und die ${b.days_left - 1} weiteren Tage bleiben ${fmt(b.remaining)} kcal – im Schnitt ${fmt(b.remaining / b.days_left)} pro Tag.`;
+    const assumed = b.assumed_days
+      ? ` ${b.assumed_days === 1 ? "Ein Tag ohne vollständige Einträge zählt" : `${b.assumed_days} Tage ohne vollständige Einträge zählen`} mit dem Tagesziel.`
+      : "";
     budget = `
       <div class="wb-week ${b.remaining < 0 ? "over" : ""}">
-        <div class="wb-head"><span>📅 Wochenbudget ${fmt(b.budget)} kcal</span><span>${text}</span></div>
-        <div class="pg-bar"><i style="width:${pct.toFixed(1)}%"></i></div>
-        <span class="muted small">${fmt(b.used)} kcal gegessen${
-          b.assumed_days ? ` · ${b.assumed_days} ${b.assumed_days === 1 ? "Tag" : "Tage"} ohne vollständige Einträge zählt mit dem Tagesziel` : ""
-        }</span>
+        <div class="wb-head"><span>Wochenbudget <small>7 × ${fmt(data.goal)} kcal</small></span>
+          <span>${fmt(b.used)} / ${fmt(b.budget)} kcal</span></div>
+        <div class="wb-bar"><i style="width:${pct.toFixed(1)}%"></i></div>
+        <p>${esc(text)}${esc(assumed)}</p>
       </div>`;
   }
   const weighed =
@@ -2599,6 +2657,7 @@ function openSettings() {
   $("#body-year").value = state.me.birth_year ?? "";
   $("#body-height").value = state.me.height_cm ?? "";
   $("#body-weight").value = state.me.weight_kg ?? "";
+  $("#body-target").value = state.me.target_weight_kg ?? "";
   renderTokenState();
   $("#backup-block").hidden = !state.me.is_owner;
   if (state.me.is_owner) loadBackup();
@@ -2813,10 +2872,12 @@ async function onBodySubmit(event) {
     return value === "" ? null : Number(value);
   };
   const weight = read("#body-weight");
+  const target = read("#body-target");
   const payload = {
     sex: $("#body-sex").value || null,
     birth_year: read("#body-year"),
     height_cm: read("#body-height"),
+    target_weight_kg: target == null ? null : Math.round(target * 10) / 10,
   };
   if (weight != null) payload.weight_kg = Math.round(weight * 10) / 10;
   try {
@@ -3020,6 +3081,9 @@ function bindEvents() {
     if (meal) openMealDialog(meal);
   });
 
+  $("#weight-target").addEventListener("click", (event) => {
+    if (event.target.closest('[data-action="target"]')) openTargetSetting();
+  });
   $(".hist-seg").addEventListener("click", (event) => {
     const button = event.target.closest("[data-hist]");
     if (button) showHist(button.dataset.hist);

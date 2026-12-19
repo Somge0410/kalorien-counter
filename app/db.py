@@ -17,6 +17,9 @@ CREATE TABLE IF NOT EXISTS users (
     height_cm     INTEGER,
     health_token_hash TEXT,                 -- Schlüssel für den Health-Kurzbefehl (nur als Hash)
     protein_goal_g INTEGER,                 -- Eiweißziel pro Tag (optional)
+    target_weight_kg REAL,                  -- Zielgewicht (optional)
+    target_start_kg  REAL,                  -- Gewicht, als das Ziel gesetzt wurde (für den Fortschritt)
+    target_set_on    TEXT,
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -162,6 +165,9 @@ ADDED_USER_COLUMNS = {
     "birth_year": "INTEGER",
     "height_cm": "INTEGER",
     "health_token_hash": "TEXT",
+    "target_weight_kg": "REAL",
+    "target_start_kg": "REAL",
+    "target_set_on": "TEXT",
 }
 
 

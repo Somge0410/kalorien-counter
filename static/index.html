@@ -104,6 +104,7 @@
         <h2 class="card-title">Gewicht <span class="title-sub">· letzte 90 Tage</span></h2>
         <div id="weight-stats" class="stat-row stat-top" hidden></div>
         <div id="weight-chart" class="chart weight-chart"></div>
+        <div id="weight-target" class="target" hidden></div>
         <p class="hint" id="weight-empty" hidden></p>
         <details class="explain" id="weight-explain" hidden>
           <summary>Wie lese ich das?</summary>
@@ -451,6 +452,9 @@
         </label>
         <label class="field"><span>Gewicht (kg)</span>
           <input type="number" id="body-weight" min="25" max="400" step="0.1" inputmode="decimal" placeholder="z. B. 72,5">
+        </label>
+        <label class="field"><span>Zielgewicht (kg)</span>
+          <input type="number" id="body-target" min="30" max="300" step="0.1" inputmode="decimal" placeholder="optional">
         </label>
       </div>
       <div class="stack"><button type="submit" class="btn secondary">Körperdaten speichern</button></div>

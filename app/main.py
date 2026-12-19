@@ -304,6 +304,7 @@ def me_out(conn: sqlite3.Connection, user: sqlite3.Row) -> dict:
         "birth_year": user["birth_year"],
         "height_cm": user["height_cm"],
         "weight_kg": health.latest_weight(conn, user["id"]),
+        "target_weight_kg": user["target_weight_kg"],
         "has_health_token": bool(user["health_token_hash"]),
         "unread_report": unread["week_start"] if unread else None,
         "unread_month": unread_month["month"] if unread_month else None,
@@ -463,6 +464,7 @@ class SettingsIn(BaseModel):
     height_cm: int | None = Field(default=None, ge=100, le=250)
     weight_kg: float | None = Field(default=None, ge=25, le=400)
     protein_goal_g: int | None = Field(default=None, ge=20, le=400)
+    target_weight_kg: float | None = Field(default=None, ge=30, le=300)
 
 
 @app.put("/api/me")
@@ -482,6 +484,24 @@ def update_me(body: SettingsIn, user=Depends(current_user), conn: sqlite3.Connec
     weight = changes.get("weight_kg")
     if weight is not None and weight != health.latest_weight(conn, user["id"]):
         health.save(conn, user["id"], date.today(), {"weight_kg": round(weight, 1)}, source="app")
+    if "target_weight_kg" in changes:
+        target = changes["target_weight_kg"]
+        if target is None:
+            conn.execute(
+                "UPDATE users SET target_weight_kg = NULL, target_start_kg = NULL, target_set_on = NULL WHERE id = ?",
+                (user["id"],),
+            )
+        elif target != user["target_weight_kg"]:  # neues Ziel: der Fortschritt zählt ab jetzt
+            conn.execute(
+                "UPDATE users SET target_weight_kg = ?, target_start_kg = ?, target_set_on = ? WHERE id = ?",
+                (
+                    round(target, 1),
+                    health.latest_weight(conn, user["id"]),
+                    date.today().isoformat(),
+                    user["id"],
+                ),
+            )
+        conn.commit()
     return me_out(conn, conn.execute("SELECT * FROM users WHERE id = ?", (user["id"],)).fetchone())
 
 
@@ -1416,13 +1436,8 @@ def day_view(day: str, user=Depends(current_user), conn: sqlite3.Connection = De
     meals = [meal_out(conn, r) for r in rows]
     counted = [m for m in meals if m["kcal"] is not None]
     summary = energy.summarize(conn, user, d, 1)
-    budget = None
-    if d == date.today() and d.weekday() > 0:  # montags wäre es dasselbe wie das Tagesziel
-        monday = d - timedelta(days=d.weekday())
-        budget = energy.week_budget(energy.summarize(conn, user, monday, 7)["days"], user["daily_goal"])
     return {
         "date": d.isoformat(),
-        "week_budget": budget,
         "health_unusual": health.unusual(conn, user["id"], d),
         "goal": user["daily_goal"],
         "protein_goal": user["protein_goal_g"],
@@ -1680,8 +1695,10 @@ def body_composition(days: int = 90, user=Depends(current_user), conn: sqlite3.C
 
 @app.get("/api/weight")
 def weight(days: int = 90, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
-    """Gewichtsverlauf: gewogen und laut Kalorienbilanz."""
-    return energy.weight_trend(conn, user, max(14, min(days, 365)))
+    """Gewichtsverlauf: gewogen und laut Kalorienbilanz – dazu die Prognose zum Zielgewicht."""
+    out = energy.weight_trend(conn, user, max(14, min(days, 365)))
+    out["target"] = energy.target_forecast(conn, user)
+    return out
 
 
 @app.get("/api/goal-suggestion")

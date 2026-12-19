@@ -16,10 +16,11 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 🍽️ Gemeinsam gegessen: einmal eintragen (Foto oder Barcode), bei beiden speichern – jeder mit
   eigener Portion, auch nachträglich
 - 🎯 Kalorienziel aus dem echten Verbrauch ausrechnen lassen, Eiweißziel mit Fortschrittsbalken
-- 📅 Wochenbudget: das Kalorienziel über die ganze Woche – was heute noch drin ist
+- 📅 Wochenbudget unter *Woche*: das Kalorienziel über die ganze Woche gerechnet
 - 📅 Tagesansicht mit Kalorienziel, Verlauf der letzten 30 Tage, CSV-Export für Excel
 - ⚖️ Gewichtsverlauf: gewogenes Gewicht neben dem, was die Kalorienbilanz erwarten lässt; dazu
   Körperfett und Magermasse von der Waage mit 7-Tage-Durchschnitt
+- 🎯 Zielgewicht mit Prognose: wann du es erreichst – so wie du gerade isst und mit deinem Kalorienziel
 - 🗓️ Essen für jeden Tag eintragen – auch nachträglich oder im Voraus (geplante Mahlzeiten)
 - 🔥 Kalorienverbrauch und -bilanz pro Tag, Aktivität aus Apple Health per Kurzbefehl (oder von Hand)
 - 📊 Wöchentlicher KI-Bericht: Wie gesund war die Woche, was reduzieren, was fehlte – plus
@@ -190,6 +191,19 @@ Tage ohne vollständige Einträge zählen mit der durchschnittlichen Bilanz). La
 Wochen deutlich auseinander, wird vermutlich nicht alles eingetragen oder der Verbrauch ist
 anders als gedacht – dann das Kalorienziel anpassen.
 
+**Zielgewicht:** Unter Einstellungen → *Körperdaten* (oder in der Gewichtskarte auf
+„🎯 Zielgewicht festlegen“ tippen) ein Zielgewicht eintragen. Die Gewichtskarte zeigt dann, wie viel
+noch fehlt, einen Fortschrittsbalken ab dem Tag, an dem das Ziel gesetzt wurde, und zwei Prognosen:
+
+- **So wie du isst:** mit dem, was du in den letzten 4 Wochen im Schnitt gegessen hast (nur
+  vollständig erfasste Tage, mindestens 7).
+- **Mit Kalorienziel:** wenn du dein Kalorienziel jeden Tag genau einhältst.
+
+Beide rechnen mit deinem Verbrauch der letzten 4 Wochen. Weil man mit weniger Gewicht auch etwas
+weniger verbraucht, wird es zum Ende hin langsamer. Isst man immer gleich viel, pendelt sich das Gewicht
+irgendwann ein; reicht das nicht bis zum Ziel, steht dort „pendelt sich bei … kg ein“. Das Datum ist
+bewusst grob („Anfang März“). Ziel ändern oder löschen: auf „🎯 Ziel“ tippen bzw. das Feld leeren.
+
 **Körperfett und Magermasse:** Misst deine Waage auch das (per Strom, „Bioimpedanz“), zeigt der
 Verlauf darunter beides: oben der aktuelle Wert (Durchschnitt der letzten 7 Tage) mit der Veränderung
 (grün = günstig), darunter die einzelnen Messungen (Punkte) und der 7-Tage-Durchschnitt (Linie).
@@ -354,15 +368,14 @@ eigene Tagebuch. Dort lässt sie sich wie jede andere korrigieren oder löschen.
 
 ## Wochenbudget
 
-Ab Dienstag steht in der Tagesansicht unter dem Ring, was laut **Wochenbudget** heute noch drin ist:
-das Tagesziel × 7, minus was seit Montag gegessen wurde, gleichmäßig verteilt auf die restlichen Tage
-bis Sonntag. Wer unter der Woche etwas weniger isst, hat am Wochenende mehr Spielraum – und
-umgekehrt. Der Ring zeigt weiter das normale Tagesziel.
+Unter *Woche* steht unter den Wochenwerten das **Wochenbudget**: das Tagesziel × 7 und wie viel davon
+schon gegessen ist. In der laufenden Woche steht darunter, wie viel für die restlichen Tage bleibt
+(und im Schnitt pro Tag), bei vergangenen Wochen, ob die Woche darunter oder darüber lag. Wer unter
+der Woche etwas weniger isst, hat am Wochenende mehr Spielraum – und umgekehrt. Die Tagesansicht
+zeigt weiter nur das normale Tagesziel.
 
-- Tage ohne Einträge oder mit offensichtlich unvollständigen Einträgen zählen mit dem Tagesziel,
-  damit Vergessenes das Budget nicht aufbläht.
-- Unter *Woche* steht das Wochenbudget mit Balken: wie viel gegessen ist und wie viel noch übrig ist
-  bzw. am Ende, ob die Woche darunter oder darüber lag.
+Tage ohne Einträge oder mit offensichtlich unvollständigen Einträgen zählen mit dem Tagesziel,
+damit Vergessenes das Budget nicht aufbläht.
 
 ## Ziele
 
