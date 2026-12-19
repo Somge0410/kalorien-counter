@@ -131,6 +131,22 @@ button { cursor: pointer; }
 }
 .tabs button[aria-selected="true"] { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
 
+/* Umschalter innerhalb einer Ansicht oder eines Dialogs (Verlauf: Trends | Monatsbericht, Kürzlich | Favoriten) */
+.seg { display: flex; gap: 4px; padding: 3px; background: var(--soft); border-radius: 12px; margin-bottom: 12px; }
+.seg button {
+  position: relative;
+  flex: 1;
+  border: 0;
+  padding: 8px 6px;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--muted);
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+.seg button[aria-selected="true"] { background: var(--card); color: var(--text); box-shadow: var(--shadow); }
+.seg .tab-dot { top: 6px; right: 8px; }
+
 main { max-width: 640px; margin: 0 auto; padding: 0 16px; }
 
 .card {
@@ -493,6 +509,9 @@ dialog.sheet:has(.busy:not([hidden])) { overflow: hidden; }
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
 }
 .toast.error { background: var(--danger); color: #fff; }
+/* als Popover: die Standard-Darstellung des Browsers (Mitte, Rahmen) zurücksetzen */
+.toast[popover] { inset: auto; left: 50%; bottom: calc(90px + var(--safe-bottom)); margin: 0; border: 0;
+  overflow: visible; width: max-content; }
 
 /* ------------------------------------------------------------ Login */
 
@@ -739,6 +758,8 @@ dialog.sheet:has(.busy:not([hidden])) { overflow: hidden; }
 .share-portion { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
 .share-label { font-size: 0.9rem; color: var(--muted); }
 .share-portion .hint { margin: 0; }
+.share-panel { padding: 12px; border-radius: 14px; background: var(--soft); margin-top: 0; }
+.share-done { margin: 0; font-size: 0.92rem; color: var(--accent-strong); font-weight: 600; text-align: center; }
 .note p { white-space: pre-line; }
 
 /* Mitteilungen */
@@ -806,3 +827,27 @@ dialog.sheet:has(.busy:not([hidden])) { overflow: hidden; }
 .compare .chg.good { color: var(--accent-strong); }
 .compare .chg.bad { color: var(--warn); }
 #month-busy { margin-bottom: 16px; }
+
+/* Verlauf */
+#hist-trends, #hist-month { display: flex; flex-direction: column; gap: 12px; padding-bottom: 96px; }
+.title-sub { font-weight: 500; color: var(--muted); }
+.stat-row.stat-top { margin: 0 0 14px; }
+.stat-row.two { grid-template-columns: repeat(2, 1fr); }
+.stat-row.one { grid-template-columns: 1fr; }
+.stat b small { font-size: 0.72rem; font-weight: 600; color: var(--muted); }
+.stat em { display: block; margin-top: 3px; font-style: normal; font-size: 0.75rem; font-weight: 600; color: var(--muted); }
+.stat em.good { color: var(--accent-strong); }
+.stat em.bad { color: var(--warn); }
+.chart-note { display: flex; justify-content: space-between; gap: 12px; margin: 6px 0 0; font-size: 0.75rem; color: var(--muted); }
+.chart-note > span { display: inline-flex; align-items: center; gap: 6px; }
+.chart-note i.lg-goal { display: inline-block; width: 16px; border-top: 1px dashed var(--muted); }
+.summary-line { margin: 12px 0 0; padding-top: 12px; border-top: 1px solid var(--line); font-size: 0.9rem; }
+.summary-line .muted { font-size: 0.8rem; }
+details.explain { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+details.explain summary { cursor: pointer; font-size: 0.85rem; font-weight: 600; color: var(--muted); list-style: none; }
+details.explain summary::-webkit-details-marker { display: none; }
+details.explain summary::before { content: "ⓘ "; }
+details.explain p { margin: 8px 0 0; font-size: 0.85rem; color: var(--muted); line-height: 1.45; }
+
+/* Mahlzeit erfassen: Kürzlich | Favoriten */
+.quick-hint { margin: 8px 0 0; font-size: 0.78rem; color: var(--muted); }

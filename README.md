@@ -8,11 +8,12 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 🔢 Schätzung mit Kalorien, Spanne, Eiweiß/Kohlenhydraten/Fett, Ballaststoffen und Zucker und den
   einzelnen Bestandteilen
 - ✏️ Werte korrigieren oder mit einem Hinweis neu schätzen lassen
-- 🔁 Häufige Gerichte mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten
+- 🔁 Kürzlich Gegessenes mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten
 - ▥ Verpacktes per Barcode: genaue Nährwerte von Open Food Facts, ohne KI-Kosten
-- 🍲 Meine Gerichte: eigene Gerichte aus Zutaten speichern, beim Eintragen die Mengen mit +/−
+- ⭐ Favoriten: eigene Gerichte aus Zutaten speichern, beim Eintragen die Mengen mit +/−
   anpassen – die App rechnet selbst, ohne KI-Kosten
-- 🍽️ Gemeinsam gegessen: einmal fotografieren, bei beiden eintragen – jeder mit eigener Portion
+- 🍽️ Gemeinsam gegessen: einmal eintragen (Foto oder Barcode), bei beiden speichern – jeder mit
+  eigener Portion, auch nachträglich
 - 🎯 Kalorienziel aus dem echten Verbrauch ausrechnen lassen, Eiweißziel mit Fortschrittsbalken
 - 📅 Tagesansicht mit Kalorienziel, Verlauf der letzten 30 Tage, CSV-Export für Excel
 - ⚖️ Gewichtsverlauf: gewogenes Gewicht neben dem, was die Kalorienbilanz erwarten lässt; dazu
@@ -174,15 +175,17 @@ So wird gerechnet:
 Das sind Schätzungen. Kurzfristig schwankt das Gewicht durch Wasser leicht um 1–2 kg. Eine
 Waage zeigt deshalb nicht jeden Tag dasselbe wie die Rechnung, über Wochen sollte es aber passen.
 
-Im **Verlauf** zeigt „Gewicht · letzte 90 Tage“ die gewogenen Werte (grün) neben der
+Im **Verlauf** (Bereich *Trends*) zeigt „Gewicht · letzte 90 Tage“ oben das letzte Gewicht und
+die Veränderung – gewogen und laut Kalorienbilanz –, darunter die gewogenen Werte (grün) neben der
 gestrichelten Linie, die sich aus der Kalorienbilanz ergibt (sie startet beim ersten Wiegen;
 Tage ohne vollständige Einträge zählen mit der durchschnittlichen Bilanz). Laufen beide über
 Wochen deutlich auseinander, wird vermutlich nicht alles eingetragen oder der Verbrauch ist
 anders als gedacht – dann das Kalorienziel anpassen.
 
 **Körperfett und Magermasse:** Misst deine Waage auch das (per Strom, „Bioimpedanz“), zeigt der
-Verlauf darunter beides mit einzelnen Messungen (Punkte) und dem Durchschnitt der letzten 7 Tage
-(Linie). Die Einzelwerte sind ungenau und schwanken je nach Wasserhaushalt, der Trend über Wochen
+Verlauf darunter beides: oben der aktuelle Wert (Durchschnitt der letzten 7 Tage) mit der Veränderung
+(grün = günstig), darunter die einzelnen Messungen (Punkte) und der 7-Tage-Durchschnitt (Linie).
+Die Erklärungen stehen jeweils unter *Wie lese ich das?*. Die Einzelwerte sind ungenau und schwanken je nach Wasserhaushalt, der Trend über Wochen
 ist trotzdem brauchbar – am besten immer zur gleichen Zeit wiegen, z. B. morgens nach dem
 Aufstehen. Schickt die Waage keine Magermasse, rechnet die App sie aus: Gewicht minus Fettmasse
 (so rechnen es die Waagen auch). Das Körperwasser gibt es in Apple Health nicht, es bleibt in der
@@ -281,11 +284,19 @@ Gut zu wissen:
 - Für die Frau: eigener Schlüssel aus ihrem Login, eigener Kurzbefehl auf ihrem iPhone.
 - Auf Android gibt es keinen solchen Kurzbefehl – dort die Werte von Hand eintragen.
 
-## Meine Gerichte
+## Kürzlich gegessen und Favoriten
 
-Für das, was du oft aus denselben Zutaten machst (Müsli, Bowl, Salat …): im Dialog „Mahlzeit
-erfassen“ auf *Als eigenes Gericht speichern* bzw. *＋ Neues Gericht* tippen, einen Namen geben und
-die Zutaten mit der Menge eintragen, die du meistens nimmst:
+Oben im Dialog „Mahlzeit erfassen“ gibt es zwei Reiter:
+
+- **🕘 Kürzlich gegessen**: die letzten Gerichte, das Neueste zuerst („· 3×“ = so oft in den
+  letzten 90 Tagen). Antippen trägt das Gericht sofort noch einmal ein – ohne Foto und ohne KI.
+- **⭐ Favoriten**: nur die gespeicherten Gerichte. Antippen öffnet sie zum Anpassen der Mengen.
+
+Die App merkt sich, welcher Reiter zuletzt offen war.
+
+Favoriten sind für das, was du oft aus denselben Zutaten machst (Müsli, Bowl, Salat …): unter
+*Favoriten* auf *＋ Neues Gericht* tippen oder bei einer eingetragenen Mahlzeit *⭐ Als Favorit
+speichern*, einen Namen geben und die Zutaten mit der Menge eintragen, die du meistens nimmst:
 
 - **Eintippen**, eine Zutat pro Zeile („60 g Haferflocken“, „1 Banane“), dann *Nährwerte von der KI
   holen*: Die KI rechnet Stückangaben in Gramm um und ergänzt kcal, Eiweiß, Kohlenhydrate, Fett,
@@ -293,12 +304,15 @@ die Zutaten mit der Menge eintragen, die du meistens nimmst:
 - **Packung scannen**: Werte von Open Food Facts, wie beim Barcode.
 - **Selbst eintragen**: z. B. die Werte von der Packung abschreiben.
 
-Jede Zutat lässt sich antippen und korrigieren. Danach steht das Gericht oben in „Mahlzeit
-erfassen“: antippen, die Mengen mit − / + anpassen (0 = diesmal weggelassen) und *Eintragen*. Das
-rechnet die App selbst, ohne KI. Mit *Diese Mengen fürs nächste Mal merken* werden die angepassten
-Mengen die neuen gewohnten Mengen. Eine schon eingetragene Mahlzeit lässt sich in ihren Details
-*Als eigenes Gericht speichern* – die Bestandteile der KI-Schätzung stehen dann schon zum Nachschlagen
-bereit. Jeder Benutzer hat seine eigenen Gerichte.
+Jede Zutat lässt sich antippen und korrigieren. Danach steht das Gericht unter *Favoriten*:
+antippen, die Mengen mit − / + anpassen (0 = diesmal weggelassen) und *Eintragen*. Das rechnet die
+App selbst, ohne KI. Mit *Diese Mengen fürs nächste Mal merken* werden die angepassten Mengen die
+neuen gewohnten Mengen.
+
+Bei *⭐ Als Favorit speichern* aus einer Mahlzeit schlägt die App die Bestandteile der KI-Schätzung
+gleich nach (einmalig etwa 1 Cent); bei einer Packung vom Barcode übernimmt sie die genauen Werte,
+ganz ohne KI. Jeder Name kommt pro Benutzer nur einmal vor – ein zweiter Favorit mit demselben Namen
+wird abgelehnt. Jeder Benutzer hat seine eigenen Favoriten.
 
 ## Barcode und gemeinsames Essen
 
@@ -314,6 +328,13 @@ vom Essen machen.
 und dessen Portion im Vergleich zur eigenen (½ bis 1½). Die KI schätzt einmal – die eigene Portion
 auf dem Foto –, und der andere bekommt die Mahlzeit mit umgerechneten Werten und eigenem Foto ins
 eigene Tagebuch. Dort lässt sie sich wie jede andere korrigieren oder löschen.
+
+- **Beim Barcode** gibt es dieselbe Auswahl; dort trägt man die Menge des anderen in Gramm ein
+  (vorgegeben ist dieselbe).
+- **Nachträglich:** In den Details einer gespeicherten Mahlzeit auf *👥 Auch bei … eintragen*
+  tippen, die Portion wählen und *Eintragen*. Danach steht dort „Auch bei … eingetragen“, und
+  dieselbe Mahlzeit lässt sich nicht versehentlich ein zweites Mal teilen. Löscht der andere seine
+  Kopie, geht es wieder.
 
 ## Ziele
 
@@ -345,7 +366,7 @@ zu viel gab, was gefehlt hat und Vorsätze für die nächste Woche.
 
 ## Monatsbericht
 
-Unter **Verlauf** steht ganz oben der Monatsbericht, mit Pfeilen für die Monate davor. Die App
+Unter **Verlauf → Monatsbericht** steht der Bericht, mit Pfeilen für die Monate davor. Die App
 rechnet die Zahlen selbst aus und vergleicht sie mit dem Vormonat (grün = günstige Veränderung,
 orange = ungünstige, ≈ = kaum verändert): Kalorien, Eiweiß, Ballaststoffe, Zucker, Schritte, aktive
 Energie, Gewicht, Körperfett und Magermasse.
@@ -357,7 +378,8 @@ Abschnitt zu Gewicht und Körper, wie es mit den Vorsätzen vom letzten Monat li
 Vorsätze.
 
 - Der Bericht für den Vormonat entsteht **am 1. ab 6 Uhr automatisch**, wenn an mindestens
-  7 Tagen etwas eingetragen ist. Ein Punkt am Tab „Verlauf“ zeigt einen neuen Bericht an.
+  7 Tagen etwas eingetragen ist. Ein Punkt an „Verlauf“ und „Monatsbericht“ zeigt einen neuen
+  Bericht an.
 - Von Hand geht es jederzeit, auch als Zwischenstand für den laufenden Monat.
 - Echte Vergleiche gibt es erst ab dem zweiten vollständig erfassten Monat; vorher beschreibt der
   Bericht den aktuellen Stand.
@@ -486,8 +508,8 @@ sudo systemctl start kalorien
 - Zur Schätzung wird das Foto mit der Beschreibung an die Anthropic-API geschickt.
   Gespeichert wird alles nur auf deinem Pi.
 - Beim Barcode wird nur die Nummer an Open Food Facts geschickt, nicht das Foto.
-- Bei „Meine Gerichte“ geht nur der eingetippte Zutaten-Text an die Anthropic-API, und nur, wenn
-  du *Nährwerte von der KI holen* antippst.
+- Bei den Favoriten geht nur der Zutaten-Text an die Anthropic-API, und nur, wenn
+  du *Nährwerte von der KI holen* antippst oder eine Mahlzeit *Als Favorit speichern* lässt.
 - „Gemeinsam gegessen“ legt einen Eintrag im Tagebuch des anderen Benutzers an. Sonst sieht
   jeder nur seine eigenen Einträge; die App zeigt die Namen der anderen Benutzer für die Auswahl.
 - Passwörter werden nur als sicherer Hash (scrypt) gespeichert. Nach 5 falschen
@@ -523,7 +545,7 @@ Dann `http://localhost:8000` öffnen. Ohne `KALORIEN_FAKE_AI` wird ein API-Schl�
 ```
 app/main.py      Web-Server (FastAPI): Login, Mahlzeiten, Statistik, Export
 app/ai.py        Kalorienschätzung, Zutaten-Nährwerte, Wochen- und Monatsbericht mit Claude (Prompts + strukturierte Antworten)
-app/recipes.py   Meine Gerichte: Zutaten prüfen, Mengen und Nährwerte ausrechnen
+app/recipes.py   Favoriten (eigene Gerichte): Zutaten prüfen, Mengen und Nährwerte ausrechnen
 app/products.py  Barcode lesen, Nährwerte bei Open Food Facts nachschlagen
 app/push.py      Mitteilungen aufs Handy (Web Push)
 app/energy.py    Verbrauch, Kalorienbilanz und geschätzte Gewichtsveränderung

@@ -129,7 +129,18 @@ def optional_grams(value) -> float | None:
     return round(number, 1) if 0 <= number <= 2000 else None
 
 
-def meal_out(row: sqlite3.Row) -> dict:
+def meal_out(conn: sqlite3.Connection | None, row: sqlite3.Row) -> dict:
+    """Mahlzeit für die App. Mit `conn` steht in `shared_to`, bei wem sie (per „Gemeinsam gegessen“) auch steht."""
+    shared_to = []
+    if conn is not None:
+        shared_to = [
+            {"user_id": r["user_id"], "name": person_name(r), "meal_id": r["id"]}
+            for r in conn.execute(
+                """SELECT m.id, m.user_id, u.display_name, u.username FROM meals m JOIN users u ON u.id = m.user_id
+                   WHERE m.shared_from = ? ORDER BY m.id""",
+                (row["id"],),
+            )
+        ]
     image_url = thumb_url = None
     if row["image_file"]:
         version = row["image_file"][:8]
@@ -162,6 +173,8 @@ def meal_out(row: sqlite3.Row) -> dict:
         "model_label": ai.model_label(row["ai_model"]),
         "ai_cost_usd": row["ai_cost_usd"],
         "recipe_id": row["recipe_id"],
+        "shared_from": bool(row["shared_from"]),
+        "shared_to": shared_to,
     }
 
 
@@ -555,11 +568,7 @@ def create_meal(
     description = description.strip()[:1000]
     partner, factor = None, 1.0
     if share_with.strip():
-        partner = conn.execute(
-            "SELECT * FROM users WHERE id = ? AND id != ?", (share_with.strip(), user["id"])
-        ).fetchone()
-        if partner is None:
-            raise HTTPException(400, "Diesen Benutzer gibt es nicht.")
+        partner = share_partner(conn, user, share_with.strip())
         try:
             factor = float(share_factor.replace(",", "."))
         except ValueError:
@@ -591,12 +600,19 @@ def create_meal(
     meal = get_meal(conn, cur.lastrowid, user["id"])
     run_analysis(conn, meal)
     shared = share_meal(conn, get_meal(conn, meal["id"], user["id"]), user, partner, factor) if partner else None
-    out = meal_out(get_meal(conn, meal["id"], user["id"]))
+    out = meal_out(conn, get_meal(conn, meal["id"], user["id"]))
     out["shared"] = shared
     return out
 
 
 SHARE_MIN, SHARE_MAX = 0.25, 3.0
+
+
+def share_partner(conn: sqlite3.Connection, user: sqlite3.Row, user_id) -> sqlite3.Row:
+    partner = conn.execute("SELECT * FROM users WHERE id = ? AND id != ?", (user_id, user["id"])).fetchone()
+    if partner is None:
+        raise HTTPException(400, "Diesen Benutzer gibt es nicht.")
+    return partner
 
 
 def share_meal(
@@ -612,7 +628,8 @@ def share_meal(
     )
     description = source["description"]
     if not same:
-        description = f"{description + ' – ' if description else ''}Portion: etwa {percent} von dem auf dem Foto"
+        what = "von dem auf dem Foto" if source["image_file"] else f"von der von {owner_name}"
+        description = f"{description + ' – ' if description else ''}Portion: etwa {percent} {what}"
     image_file = images.copy(source["image_file"])
 
     if source["status"] == "ok" and source["kcal"] is not None:
@@ -631,8 +648,8 @@ def share_meal(
         cur = conn.execute(
             """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, is_food,
                                   dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
-                                  fiber_g, sugar_g, confidence, items_json, ai_notes, ai_model)
-               VALUES (?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                  fiber_g, sugar_g, confidence, items_json, ai_notes, ai_model, shared_from)
+               VALUES (?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 partner["id"],
                 source["eaten_at"],
@@ -654,13 +671,15 @@ def share_meal(
                 json.dumps(items, ensure_ascii=False),
                 notes,
                 source["ai_model"],
+                source["id"],
             ),
         )
     else:
         kcal = None
         cur = conn.execute(
-            """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, error, ai_notes)
-               VALUES (?, ?, ?, ?, ?, 'error', ?, ?)""",
+            """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, error, ai_notes,
+                                  shared_from)
+               VALUES (?, ?, ?, ?, ?, 'error', ?, ?, ?)""",
             (
                 partner["id"],
                 source["eaten_at"],
@@ -669,6 +688,7 @@ def share_meal(
                 image_file,
                 f"Die Schätzung bei {owner_name} hat nicht geklappt – bitte hier neu schätzen lassen.",
                 note,
+                source["id"],
             ),
         )
     own_note = f"Auch bei {partner_name} eingetragen" + ("." if same else f" (Portion: {percent} von deiner).")
@@ -678,6 +698,50 @@ def share_meal(
     )
     conn.commit()
     return {"user_id": partner["id"], "name": partner_name, "meal_id": cur.lastrowid, "kcal": kcal}
+
+
+class ShareIn(BaseModel):
+    user_id: int
+    factor: float = Field(default=1, ge=SHARE_MIN, le=SHARE_MAX)
+
+
+def already_shared(conn: sqlite3.Connection, source: sqlite3.Row, partner: sqlite3.Row) -> str | None:
+    """Grund, warum die Mahlzeit nicht (noch einmal) bei `partner` eingetragen werden soll – sonst None."""
+    name = person_name(partner)
+    if conn.execute(
+        "SELECT 1 FROM meals WHERE shared_from = ? AND user_id = ?", (source["id"], partner["id"])
+    ).fetchone():
+        return f"Diese Mahlzeit steht schon bei {name}."
+    if source["shared_from"] and conn.execute(
+        "SELECT 1 FROM meals WHERE id = ? AND user_id = ?", (source["shared_from"], partner["id"])
+    ).fetchone():
+        return f"Diese Mahlzeit hat {name} für dich mit eingetragen – bei {name} steht sie schon."
+    # Ältere geteilte Einträge (ohne Verknüpfung): dasselbe Gericht zur selben Zeit steht schon bei `partner`
+    if conn.execute(
+        """SELECT 1 FROM meals WHERE user_id = ? AND eaten_at = ?
+           AND lower(trim(coalesce(dish_name, ''))) = lower(trim(coalesce(?, '')))""",
+        (partner["id"], source["eaten_at"], source["dish_name"]),
+    ).fetchone():
+        return f"Diese Mahlzeit steht schon bei {name}."
+    return None
+
+
+@app.post("/api/meals/{meal_id}/share")
+def share_existing_meal(
+    meal_id: int, body: ShareIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    """„Gemeinsam gegessen“ nachträglich: eine gespeicherte Mahlzeit auch bei jemand anderem eintragen."""
+    source = get_meal(conn, meal_id, user["id"])
+    partner = share_partner(conn, user, body.user_id)
+    if source["status"] != "ok" or source["kcal"] is None:
+        raise HTTPException(400, "Diese Mahlzeit hat noch keine Kalorien – bitte erst schätzen lassen.")
+    reason = already_shared(conn, source, partner)
+    if reason:
+        raise HTTPException(409, reason)
+    shared = share_meal(conn, source, user, partner, round(body.factor, 2))
+    out = meal_out(conn, get_meal(conn, meal_id, user["id"]))
+    out["shared"] = shared
+    return out
 
 
 class MealUpdate(BaseModel):
@@ -713,7 +777,7 @@ def update_meal(
             (*changes.values(), meal_id),
         )
         conn.commit()
-    return meal_out(get_meal(conn, meal_id, user["id"]))
+    return meal_out(conn, get_meal(conn, meal_id, user["id"]))
 
 
 class ReanalyzeIn(BaseModel):
@@ -733,7 +797,7 @@ def reanalyze_meal(
         conn.commit()
         meal = get_meal(conn, meal_id, user["id"])
     run_analysis(conn, meal)
-    return meal_out(get_meal(conn, meal_id, user["id"]))
+    return meal_out(conn, get_meal(conn, meal_id, user["id"]))
 
 
 class RepeatIn(BaseModel):
@@ -797,38 +861,39 @@ class ProductMealIn(BaseModel):
     amount: float = Field(gt=0, le=5000)
     eaten_at: str | None = None
     meal_type: str | None = None
+    share_with: int | None = None  # „Gemeinsam gegessen“: auch bei diesem Benutzer eintragen …
+    share_amount: float | None = Field(default=None, gt=0, le=5000)  # … mit dieser Menge (sonst dieselbe)
 
 
-@app.post("/api/meals/product")
-def create_product_meal(
-    body: ProductMealIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
-):
-    """Mahlzeit aus einer Packung: Nährwerte von Open Food Facts × Menge, ohne KI."""
-    code = products.clean_code(body.code)
-    if not code:
-        raise HTTPException(400, "Ungültige Barcode-Nummer.")
-    product = product_or_error(conn, code)
-    eaten_at = parse_time(body.eaten_at) if body.eaten_at else now_local()
-    if eaten_at is None:
-        raise HTTPException(400, "Ungültiger Zeitpunkt.")
-    meal_type = body.meal_type if body.meal_type in MEAL_TYPES else guess_meal_type(eaten_at)
-
-    values = products.portion(product, body.amount)
-    amount = round(body.amount, 1)
+def insert_product_meal(
+    conn: sqlite3.Connection,
+    user_id: int,
+    product: dict,
+    code: str,
+    amount: float,
+    eaten_at: str,
+    meal_type: str,
+    extra_note: str = "",
+    shared_from: int | None = None,
+) -> tuple[int, int]:
+    """Legt eine Mahlzeit aus einer Packung an (ohne commit). Gibt (id, kcal) zurück."""
+    values = products.portion(product, amount)
+    amount = round(amount, 1)
     amount_text = f"{amount:g}".replace(".", ",") + f" {product['unit']}"
     name = products.title(product)
     unit = product["unit"]
     note = (
         f"Nährwerte von Open Food Facts (Barcode {code}): {product['kcal_100']:g} kcal pro 100 {unit}".replace(".", ",")
         + f", gerechnet für {amount_text}."
+        + (f"\n\n{extra_note}" if extra_note else "")
     )
     cur = conn.execute(
         """INSERT INTO meals (user_id, eaten_at, meal_type, description, status, is_food, dish_name,
                               kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
-                              fiber_g, sugar_g, confidence, items_json, ai_notes)
-           VALUES (?, ?, ?, ?, 'ok', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'hoch', ?, ?)""",
+                              fiber_g, sugar_g, confidence, items_json, ai_notes, shared_from)
+           VALUES (?, ?, ?, ?, 'ok', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'hoch', ?, ?, ?)""",
         (
-            user["id"],
+            user_id,
             eaten_at,
             meal_type,
             f"{amount_text} {name}"[:1000],
@@ -844,10 +909,52 @@ def create_product_meal(
             values["sugar_g"],
             json.dumps([{"name": name, "portion": amount_text, "kcal": values["kcal"]}], ensure_ascii=False),
             note,
+            shared_from,
         ),
     )
+    return cur.lastrowid, values["kcal"]
+
+
+@app.post("/api/meals/product")
+def create_product_meal(
+    body: ProductMealIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
+):
+    """Mahlzeit aus einer Packung: Nährwerte von Open Food Facts × Menge, ohne KI."""
+    code = products.clean_code(body.code)
+    if not code:
+        raise HTTPException(400, "Ungültige Barcode-Nummer.")
+    product = product_or_error(conn, code)
+    eaten_at = parse_time(body.eaten_at) if body.eaten_at else now_local()
+    if eaten_at is None:
+        raise HTTPException(400, "Ungültiger Zeitpunkt.")
+    meal_type = body.meal_type if body.meal_type in MEAL_TYPES else guess_meal_type(eaten_at)
+    partner = share_partner(conn, user, body.share_with) if body.share_with else None
+
+    meal_id, _ = insert_product_meal(conn, user["id"], product, code, body.amount, eaten_at, meal_type)
+    shared = None
+    if partner is not None:
+        partner_amount = body.share_amount or body.amount
+        amount_text = f"{round(partner_amount, 1):g}".replace(".", ",") + f" {product['unit']}"
+        partner_id, partner_kcal = insert_product_meal(
+            conn,
+            partner["id"],
+            product,
+            code,
+            partner_amount,
+            eaten_at,
+            meal_type,
+            extra_note=f"Gemeinsam gegessen – von {person_name(user)} mit eingetragen.",
+            shared_from=meal_id,
+        )
+        conn.execute(
+            "UPDATE meals SET ai_notes = ai_notes || char(10) || char(10) || ? WHERE id = ?",
+            (f"Auch bei {person_name(partner)} eingetragen ({amount_text}).", meal_id),
+        )
+        shared = {"user_id": partner["id"], "name": person_name(partner), "meal_id": partner_id, "kcal": partner_kcal}
     conn.commit()
-    return meal_out(get_meal(conn, cur.lastrowid, user["id"]))
+    out = meal_out(conn, get_meal(conn, meal_id, user["id"]))
+    out["shared"] = shared
+    return out
 
 
 # ---------------------------------------------------------------- Meine Gerichte
@@ -871,6 +978,7 @@ class IngredientIn(BaseModel):
 class RecipeIn(BaseModel):
     name: str = Field(max_length=80)
     ingredients: list[IngredientIn] = Field(max_length=30)
+    from_meal_id: int | None = None  # aus einer Mahlzeit gespeichert: die Mahlzeit gehört dann zu diesem Favoriten
 
 
 def recipe_out(row: sqlite3.Row) -> dict:
@@ -927,15 +1035,28 @@ def list_recipes(user=Depends(current_user), conn: sqlite3.Connection = Depends(
     return [recipe_out(row) for row in rows]
 
 
+def check_recipe_name(conn: sqlite3.Connection, user_id: int, name: str, recipe_id: int | None = None) -> None:
+    """Zwei Favoriten mit demselben Namen wären verwirrend (und entstehen sonst leicht durch doppeltes Tippen)."""
+    if conn.execute(
+        "SELECT 1 FROM recipes WHERE user_id = ? AND lower(trim(name)) = lower(trim(?)) AND id IS NOT ?",
+        (user_id, name, recipe_id),
+    ).fetchone():
+        raise HTTPException(409, f"„{name}“ gibt es schon bei deinen Favoriten – bitte einen anderen Namen wählen.")
+
+
 @app.post("/api/recipes")
 def create_recipe(body: RecipeIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
     name, ingredients = clean_recipe(body)
+    check_recipe_name(conn, user["id"], name)
     if conn.execute("SELECT COUNT(*) FROM recipes WHERE user_id = ?", (user["id"],)).fetchone()[0] >= 200:
         raise HTTPException(400, "Höchstens 200 Gerichte – bitte erst alte löschen.")
+    meal = get_meal(conn, body.from_meal_id, user["id"]) if body.from_meal_id else None
     cur = conn.execute(
         "INSERT INTO recipes (user_id, name, ingredients_json, created_at) VALUES (?, ?, ?, ?)",
         (user["id"], name, json.dumps(ingredients, ensure_ascii=False), now_precise()),
     )
+    if meal is not None:
+        conn.execute("UPDATE meals SET recipe_id = ? WHERE id = ?", (cur.lastrowid, meal["id"]))
     conn.commit()
     return recipe_out(get_recipe(conn, cur.lastrowid, user["id"]))
 
@@ -946,6 +1067,7 @@ def update_recipe(
 ):
     get_recipe(conn, recipe_id, user["id"])
     name, ingredients = clean_recipe(body)
+    check_recipe_name(conn, user["id"], name, recipe_id)
     conn.execute(
         "UPDATE recipes SET name = ?, ingredients_json = ?, updated_at = ? WHERE id = ?",
         (name, json.dumps(ingredients, ensure_ascii=False), now_precise(), recipe_id),
@@ -1062,7 +1184,7 @@ def eat_recipe(
         "UPDATE recipes SET times_used = times_used + 1, last_used_at = ? WHERE id = ?", (now_precise(), recipe_id)
     )
     conn.commit()
-    out = meal_out(get_meal(conn, cur.lastrowid, user["id"]))
+    out = meal_out(conn, get_meal(conn, cur.lastrowid, user["id"]))
     out["recipe"] = recipe_out(get_recipe(conn, recipe_id, user["id"]))
     return out
 
@@ -1091,12 +1213,13 @@ def repeat_meal(
         (eaten_at, meal_type, image_file, meal_id),
     )
     conn.commit()
-    return meal_out(get_meal(conn, cur.lastrowid, user["id"]))
+    return meal_out(conn, get_meal(conn, cur.lastrowid, user["id"]))
 
 
 @app.get("/api/meals/frequent")
-def frequent_meals(limit: int = 8, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
-    """Was in den letzten 90 Tagen am häufigsten (und zuletzt) gegessen wurde – für „Schnell eintragen“."""
+def frequent_meals(limit: int = 10, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
+    """Was in den letzten 90 Tagen gegessen wurde, das Neueste zuerst – für „Kürzlich gegessen“.
+    Gerichte aus den Favoriten stehen dort, nicht hier."""
     now = now_local()
     since = (datetime.now() - timedelta(days=90)).strftime(TIME_FORMAT)
     groups = conn.execute(
@@ -1104,7 +1227,7 @@ def frequent_meals(limit: int = 8, user=Depends(current_user), conn: sqlite3.Con
            FROM meals
            WHERE user_id = ? AND status = 'ok' AND kcal IS NOT NULL AND is_food IS NOT 0 AND recipe_id IS NULL
              AND trim(coalesce(dish_name, '')) != '' AND eaten_at >= ? AND eaten_at <= ?
-           GROUP BY dish ORDER BY times DESC, last DESC LIMIT ?""",
+           GROUP BY dish ORDER BY last DESC, times DESC LIMIT ?""",
         (user["id"], since, now, max(1, min(limit, 20))),
     ).fetchall()
     result = []
@@ -1114,7 +1237,7 @@ def frequent_meals(limit: int = 8, user=Depends(current_user), conn: sqlite3.Con
                AND recipe_id IS NULL AND eaten_at <= ? ORDER BY eaten_at DESC, id DESC LIMIT 1""",
             (user["id"], group["dish"], now),
         ).fetchone()
-        meal = meal_out(latest)
+        meal = meal_out(None, latest)
         result.append(
             {
                 "id": meal["id"],
@@ -1164,7 +1287,7 @@ def day_view(day: str, user=Depends(current_user), conn: sqlite3.Connection = De
         "SELECT * FROM meals WHERE user_id = ? AND eaten_at >= ? AND eaten_at < ? ORDER BY eaten_at, id",
         (user["id"], d.isoformat(), (d + timedelta(days=1)).isoformat()),
     ).fetchall()
-    meals = [meal_out(r) for r in rows]
+    meals = [meal_out(conn, r) for r in rows]
     counted = [m for m in meals if m["kcal"] is not None]
     summary = energy.summarize(conn, user, d, 1)
     return {

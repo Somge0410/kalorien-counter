@@ -74,13 +74,31 @@ function esc(value) {
 }
 
 let toastTimer;
+/* Offene Dialoge liegen in der obersten Ebene des Browsers und würden eine normale Meldung verdecken.
+   Als „Popover“ (bzw. notfalls im obersten offenen Dialog) liegt sie darüber. */
+const canPopover = typeof HTMLElement !== "undefined" && "showPopover" in HTMLElement.prototype;
+
 function toast(message, isError = false) {
   const el = $("#toast");
   el.textContent = message;
   el.classList.toggle("error", isError);
-  el.hidden = false;
+  if (canPopover) {
+    if (el.matches(":popover-open")) el.hidePopover();
+    el.hidden = false;
+    el.showPopover(); // neu öffnen, damit sie über einem gerade geöffneten Dialog liegt
+  } else {
+    const dialogs = $$("dialog[open]");
+    (dialogs.length ? dialogs[dialogs.length - 1] : document.body).appendChild(el);
+    el.hidden = false;
+  }
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => (el.hidden = true), isError ? 5000 : 2500);
+  toastTimer = setTimeout(hideToast, isError ? 5000 : 2500);
+}
+
+function hideToast() {
+  const el = $("#toast");
+  if (canPopover && el.matches(":popover-open")) el.hidePopover();
+  el.hidden = true;
 }
 
 async function api(path, { method = "GET", json, form } = {}) {
@@ -414,10 +432,14 @@ async function loadHousehold() {
   }
   const people = state.household || [];
   $("#add-share").hidden = people.length === 0;
-  $("#add-share-user").innerHTML =
-    '<option value="">Nein, nur für mich</option>' +
-    people.map((p) => `<option value="${p.id}">Ja, mit ${esc(p.name)}</option>`).join("");
+  $("#add-share-user").innerHTML = shareOptions();
+  $("#product-share-user").innerHTML = shareOptions();
 }
+
+const shareOptions = () =>
+  '<option value="">Nein, nur für mich</option>' +
+  (state.household || []).map((p) => `<option value="${p.id}">Ja, mit ${esc(p.name)}</option>`).join("");
+const householdPerson = (id) => (state.household || []).find((p) => String(p.id) === String(id));
 
 function updateShare() {
   const id = $("#add-share-user").value;
@@ -440,7 +462,11 @@ async function loadQuick() {
   }
   if (requestId !== state.quickRequest) return;
   state.quickItems = new Map(items.map((item) => [item.id, item]));
-  $("#add-quick").hidden = items.length === 0;
+  state.quickCount = items.length;
+  $("#add-quick-hint").textContent = items.length
+    ? "Antippen trägt das Gericht sofort noch einmal ein – ohne KI. Die Zahl sagt, wie oft du es in 90 Tagen hattest."
+    : "Hier erscheint, was du zuletzt gegessen hast – zum schnellen Nochmal-Eintragen.";
+  if (!items.length && state.pickTab === "recent" && state.recipes && state.recipes.length) showPick("fav");
   $("#add-quick-list").innerHTML = items
     .map((item) => {
       const thumb = item.thumb_url
@@ -634,7 +660,18 @@ function showProduct(p) {
   $("#product-amount").value = p.serving || 100;
   $("#product-when").textContent =
     state.barcodeFor === "ingredient" ? "Wird mit dieser Menge als Zutat übernommen." : whenText(addFormChoice());
+  // „Gemeinsam gegessen“: übernimmt die Auswahl aus „Mahlzeit erfassen“, eigene Menge für die andere Person
+  $("#product-share").hidden = state.barcodeFor === "ingredient" || !(state.household || []).length;
+  $("#product-share-user").value = $("#add-share-user").value || "";
+  $("#product-share-unit").textContent = p.unit;
+  $("#product-share-amount").value = $("#product-amount").value;
+  state.shareAmountTouched = false;
   updateProductSum();
+}
+
+function productShareAmount() {
+  const amount = Number(String($("#product-share-amount").value).replace(",", ".").trim());
+  return amount > 0 && amount <= 5000 ? amount : null;
 }
 
 function productAmount() {
@@ -645,7 +682,18 @@ function productAmount() {
 function updateProductSum() {
   const p = state.product;
   const amount = productAmount();
-  $("#barcode-submit").disabled = !(p && amount);
+  if (!state.shareAmountTouched && amount) $("#product-share-amount").value = $("#product-amount").value;
+  const person = !$("#product-share").hidden && householdPerson($("#product-share-user").value);
+  const shareAmount = productShareAmount();
+  $("#product-share-row").hidden = !person;
+  if (person) {
+    $("#product-share-name").textContent = person.name;
+    $("#product-share-sum").textContent =
+      p && shareAmount
+        ? `= ${fmt((p.kcal_100 * shareAmount) / 100)} kcal für ${person.name}`
+        : "Bitte eine Menge zwischen 1 und 5000 angeben.";
+  }
+  $("#barcode-submit").disabled = !(p && amount && (!person || shareAmount));
   $$("#product-presets button").forEach((b) => b.classList.toggle("active", Number(b.dataset.amount) === amount));
   if (!p || !amount) {
     $("#product-sum").textContent = "";
@@ -687,17 +735,21 @@ async function onBarcodeSubmit(event) {
   }
   const { time, type } = addFormChoice();
   const dialog = $("#dlg-barcode");
+  const payload = { code: p.code, amount, eaten_at: time, meal_type: type };
+  const person = !$("#product-share").hidden && householdPerson($("#product-share-user").value);
+  if (person) {
+    payload.share_with = person.id;
+    payload.share_amount = productShareAmount();
+  }
   setBusy(dialog, $("#barcode-busy"), true);
   try {
-    const meal = await api("/api/meals/product", {
-      method: "POST",
-      json: { code: p.code, amount, eaten_at: time, meal_type: type },
-    });
+    const meal = await api("/api/meals/product", { method: "POST", json: payload });
     setBusy(dialog, $("#barcode-busy"), false);
     dialog.close();
     $("#dlg-add").close();
     goToDay(meal.eaten_at.slice(0, 10));
-    toast(`${mealTitle(meal)}: ${fmt(meal.kcal)} kcal eingetragen`);
+    const shared = meal.shared ? ` · bei ${meal.shared.name}: ${fmt(meal.shared.kcal)} kcal` : "";
+    toast(`${mealTitle(meal)}: ${fmt(meal.kcal)} kcal eingetragen${shared}`);
   } catch (err) {
     setBusy(dialog, $("#barcode-busy"), false);
     toast(err.message, true);
@@ -752,8 +804,6 @@ async function loadRecipes() {
   }
   if (requestId !== state.recipeRequest) return;
   state.recipes = list;
-  $("#add-recipes").hidden = list.length === 0;
-  $("#recipe-new-open").hidden = list.length > 0;
   $("#add-recipe-list").innerHTML =
     list
       .map(
@@ -771,6 +821,19 @@ async function loadRecipes() {
         <span class="quick-name">Neues Gericht</span>
         <span class="quick-kcal">aus Zutaten</span>
       </button>`;
+}
+
+/* Reiter in „Mahlzeit erfassen“: Kürzlich gegessen | Favoriten (die Wahl wird gemerkt) */
+function showPick(tab) {
+  state.pickTab = tab === "fav" ? "fav" : "recent";
+  try {
+    localStorage.setItem("kalorien.pick", state.pickTab);
+  } catch {
+    /* privater Modus */
+  }
+  $$("#add-pick [data-pick]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.pick === state.pickTab)));
+  $("#pick-recent").hidden = state.pickTab !== "recent";
+  $("#pick-fav").hidden = state.pickTab !== "fav";
 }
 
 function onRecipeChipClick(event) {
@@ -922,12 +985,13 @@ async function onRecipeSubmit(event) {
 
 /* ---- Anlegen und bearbeiten */
 
-function openRecipeEditor(recipe, { then = "entry", name = "", lines = "" } = {}) {
+function openRecipeEditor(recipe, { then = "entry", name = "", lines = "", ingredients = null, fromMeal = null } = {}) {
   state.redit = {
     id: recipe ? recipe.id : null,
     then, // „entry“: danach gleich eintragen; „toast“: nur speichern
     open: -1, // Zutat, deren Werte gerade aufgeklappt sind
-    ingredients: recipe ? recipe.ingredients.map((ing) => ({ ...ing })) : [],
+    ingredients: recipe ? recipe.ingredients.map((ing) => ({ ...ing })) : ingredients || [],
+    fromMeal, // aus dieser Mahlzeit gespeichert
   };
   $("#redit-title").textContent = recipe ? "Gericht bearbeiten" : "Neues Gericht";
   $("#redit-name").value = recipe ? recipe.name : name;
@@ -936,8 +1000,11 @@ function openRecipeEditor(recipe, { then = "entry", name = "", lines = "" } = {}
   renderReditList();
   const dialog = $("#dlg-recipe-edit");
   setBusy(dialog, $("#redit-busy"), false);
+  state.reditSaving = false;
+  $("#redit-save").disabled = false;
   dialog.showModal();
   dialog.scrollTop = 0;
+  if (lines) lookupLines(); // aus einer Mahlzeit: die Zutaten gleich nachschlagen lassen
 }
 
 function ingredientProblem(ing) {
@@ -1054,12 +1121,18 @@ function onReditInput(event) {
 }
 
 async function onReditLookup() {
-  const text = $("#redit-lines").value.trim();
-  if (!text) {
+  if (!$("#redit-lines").value.trim()) {
     toast("Erst Zutaten eintippen, z. B. „60 g Haferflocken“.", true);
     $("#redit-lines").focus();
     return;
   }
+  await lookupLines();
+}
+
+/* Eingetippte Zutaten von der KI nachschlagen lassen und übernehmen. true, wenn es geklappt hat. */
+async function lookupLines() {
+  const text = $("#redit-lines").value.trim();
+  if (!text) return true;
   const dialog = $("#dlg-recipe-edit");
   setBusy(dialog, $("#redit-busy"), true);
   try {
@@ -1071,8 +1144,10 @@ async function onReditLookup() {
     const n = result.ingredients.length;
     const cost = result.cost_usd ? ` für ca. ${cents(result.cost_usd)}` : "";
     toast(`${n} ${n === 1 ? "Zutat" : "Zutaten"} ergänzt${cost} – Mengen kurz prüfen`);
+    return true;
   } catch (err) {
     toast(err.message, true);
+    return false;
   } finally {
     setBusy(dialog, $("#redit-busy"), false);
   }
@@ -1124,16 +1199,26 @@ function addBarcodeIngredient(p, amount) {
 async function onReditSave(event) {
   event.preventDefault();
   const r = state.redit;
+  if (state.reditSaving) return; // doppeltes Tippen legt sonst zwei gleiche Favoriten an
   const name = $("#redit-name").value.trim();
   if (!name) {
     toast("Bitte dem Gericht einen Namen geben.", true);
     $("#redit-name").focus();
     return;
   }
-  if ($("#redit-lines").value.trim()) {
-    toast("Die eingetippten Zutaten erst mit „Nährwerte von der KI holen“ übernehmen – oder das Feld leeren.", true);
-    return;
+  // Noch eingetippte Zutaten? Dann jetzt nachschlagen – und zum Prüfen offen lassen, falls etwas fehlt
+  state.reditSaving = true;
+  $("#redit-save").disabled = true;
+  try {
+    if (!(await lookupLines())) return;
+    await saveRecipe(r, name);
+  } finally {
+    state.reditSaving = false;
+    $("#redit-save").disabled = false;
   }
+}
+
+async function saveRecipe(r, name) {
   if (!r.ingredients.length) {
     toast("Bitte mindestens eine Zutat hinzufügen.", true);
     return;
@@ -1152,12 +1237,18 @@ async function onReditSave(event) {
   try {
     const saved = await api(r.id ? `/api/recipes/${r.id}` : "/api/recipes", {
       method: r.id ? "PUT" : "POST",
-      json: { name, ingredients: r.ingredients },
+      json: { name, ingredients: r.ingredients, from_meal_id: r.id ? null : r.fromMeal },
     });
     $("#dlg-recipe-edit").close();
     loadRecipes();
+    const meal = state.currentMeal;
+    if (!r.id && r.fromMeal && meal && meal.id === r.fromMeal && $("#dlg-meal").open) {
+      meal.recipe_id = saved.id; // der Knopf wird zu „Mengen anpassen & nochmal eintragen“
+      renderMealDetail(meal);
+      loadDay();
+    }
     if (r.then === "entry") openRecipeEntry(saved);
-    else toast(`„${saved.name}“ gespeichert – zu finden unter „＋ Mahlzeit“`);
+    else toast(`„${saved.name}“ als Favorit gespeichert – unter „＋ Mahlzeit“ → Favoriten`);
   } catch (err) {
     toast(err.message, true);
   }
@@ -1256,12 +1347,13 @@ function renderMealDetail(meal) {
     const recipeButton = meal.recipe_id
       ? '<button type="button" class="btn secondary" data-action="recipe-again">🍲 Mengen anpassen &amp; nochmal eintragen</button>'
       : meal.items.length && meal.is_food !== false
-        ? '<button type="button" class="btn secondary" data-action="save-recipe">⭐ Als eigenes Gericht speichern</button>'
+        ? '<button type="button" class="btn secondary" data-action="save-recipe">⭐ Als Favorit speichern</button>'
         : "";
     body += `
       <div class="detail-repeat stack">
         <button type="button" class="btn secondary" data-action="repeat">🔁 Heute nochmal essen</button>
         ${recipeButton}
+        ${shareBlock(meal)}
       </div>`;
   }
 
@@ -1308,6 +1400,64 @@ function renderMealDetail(meal) {
     <div class="detail-actions">
       <button type="button" class="btn danger-outline" data-action="delete">Löschen</button>
       <button type="button" class="btn primary" data-close>Fertig</button>
+    </div>`;
+}
+
+/* Mahlzeit aus einer Packung (Barcode): die Nährwerte pro 100 g lassen sich genau zurückrechnen – ohne KI */
+function packageIngredient(meal) {
+  const code = /Open Food Facts \(Barcode (\d+)\)/.exec(meal.notes || "");
+  const item = meal.items.length === 1 ? meal.items[0] : null;
+  const amount = item && /^([\d.,]+)\s*(g|ml)$/.exec(String(item.portion || "").trim());
+  if (!code || !amount) return null;
+  const grams = Number(amount[1].replace(/\./g, "").replace(",", "."));
+  if (!(grams > 0)) return null;
+  const per100 = (value) => (value == null ? null : Math.min(100, Math.round((value / grams) * 1000) / 10));
+  return {
+    name: item.name.slice(0, 80),
+    amount: grams,
+    unit: amount[2],
+    kcal_100: Math.round((meal.kcal / grams) * 1000) / 10,
+    protein_100: per100(meal.protein_g),
+    carbs_100: per100(meal.carbs_g),
+    fat_100: per100(meal.fat_g),
+    fiber_100: per100(meal.fiber_g),
+    sugar_100: per100(meal.sugar_g),
+    source: "barcode",
+    code: code[1],
+    note: null,
+  };
+}
+
+/* „Gemeinsam gegessen“ nachträglich: die gespeicherte Mahlzeit auch bei jemand anderem eintragen */
+const SHARE_FACTORS = [
+  ["0.5", "½"],
+  ["0.75", "¾"],
+  ["1", "gleich viel"],
+  ["1.25", "1¼"],
+  ["1.5", "1½"],
+];
+
+function shareBlock(meal) {
+  const people = state.household || [];
+  if (!people.length || meal.shared_from) return "";
+  const done = meal.shared_to || [];
+  const open = people.filter((p) => !done.some((s) => s.user_id === p.id));
+  const chips = SHARE_FACTORS.map(
+    ([value, label]) =>
+      `<label><input type="radio" name="detail_share_factor" value="${value}" ${value === "1" ? "checked" : ""}><span>${label}</span></label>`,
+  ).join("");
+  return `
+    ${done.length ? `<p class="share-done">👥 Auch bei ${esc(done.map((s) => s.name).join(" und "))} eingetragen</p>` : ""}
+    ${open
+      .map(
+        (p) =>
+          `<button type="button" class="btn secondary" data-action="share" data-person="${p.id}">👥 Auch bei ${esc(p.name)} eintragen</button>`,
+      )
+      .join("")}
+    <div class="share-portion share-panel" id="detail-share" hidden>
+      <span class="share-label">Portion von <b id="detail-share-name"></b> im Vergleich zu deiner</span>
+      <div class="chips">${chips}</div>
+      <button type="button" class="btn primary" data-action="share-confirm">Eintragen</button>
     </div>`;
 }
 
@@ -1362,10 +1512,13 @@ async function onMealDetailClick(event) {
   if (action === "retry") {
     await reanalyze(meal);
   } else if (action === "save-recipe") {
+    const packaged = packageIngredient(meal);
     openRecipeEditor(null, {
       then: "toast",
+      fromMeal: meal.id,
       name: meal.dish_name || "",
-      lines: meal.items.map((item) => `${item.portion} ${item.name}`).join("\n"),
+      ingredients: packaged ? [packaged] : null,
+      lines: packaged ? "" : meal.items.map((item) => `${item.portion} ${item.name}`).join("\n"),
     });
   } else if (action === "recipe-again") {
     try {
@@ -1374,6 +1527,32 @@ async function onMealDetailClick(event) {
       if (!recipe) throw new Error("Dieses Gericht gibt es nicht mehr.");
       openRecipeEntry(recipe);
     } catch (err) {
+      toast(err.message, true);
+    }
+  } else if (action === "share") {
+    const button = event.target.closest("[data-person]");
+    const person = householdPerson(button.dataset.person);
+    if (!person) return;
+    state.sharePerson = person;
+    $$('#meal-detail [data-action="share"]').forEach((b) => (b.hidden = b === button));
+    $("#detail-share-name").textContent = person.name;
+    $("#detail-share").hidden = false;
+  } else if (action === "share-confirm") {
+    const person = state.sharePerson;
+    if (!person) return;
+    const factor = Number(($('input[name="detail_share_factor"]:checked') || {}).value || 1);
+    const button = event.target.closest("button");
+    button.disabled = true;
+    try {
+      const updated = await api(`/api/meals/${meal.id}/share`, {
+        method: "POST",
+        json: { user_id: person.id, factor },
+      });
+      openMealDialog(updated);
+      toast(`Bei ${updated.shared.name} eingetragen (${fmt(updated.shared.kcal)} kcal)`);
+      loadDay();
+    } catch (err) {
+      button.disabled = false;
       toast(err.message, true);
     }
   } else if (action === "repeat") {
@@ -1400,6 +1579,14 @@ async function onMealDetailClick(event) {
 
 /* ================================================================ Verlauf */
 
+/* Verlauf: zwei Bereiche – Trends (Kalorien, Gewicht, Körper) und Monatsbericht */
+function showHist(tab) {
+  state.hist = tab === "month" ? "month" : "trends";
+  $$(".hist-seg [data-hist]").forEach((b) => b.setAttribute("aria-selected", String(b.dataset.hist === state.hist)));
+  $("#hist-trends").hidden = state.hist !== "trends";
+  $("#hist-month").hidden = state.hist !== "month";
+}
+
 async function loadHistory() {
   loadMonth();
   try {
@@ -1407,7 +1594,6 @@ async function loadHistory() {
     renderChart(data);
     renderHistoryStats(data);
     renderHistoryEnergy(data.energy);
-    renderHistoryList(data);
     renderWeight(await api("/api/weight?days=90"));
     renderBody(await api("/api/body?days=90"));
   } catch (err) {
@@ -1480,13 +1666,29 @@ function trendSvg({ points: all, lines = [], dots = [], label, minSpan = 2, heig
 function renderWeight(data) {
   const chart = $("#weight-chart");
   const hint = $("#weight-hint");
-  if (!data.measured_count) {
+  const empty = !data.measured_count;
+  $("#weight-empty").hidden = !empty;
+  $("#weight-explain").hidden = empty;
+  $("#weight-stats").hidden = empty;
+  if (empty) {
     chart.innerHTML = "";
-    hint.textContent =
+    $("#weight-empty").textContent =
       "Noch kein Gewicht eingetragen. Trag es in der Tagesansicht ein („Aktivität eintragen“) oder schick es " +
       "per Kurzbefehl aus Apple Health – dann siehst du hier gewogenes und berechnetes Gewicht nebeneinander.";
     return;
   }
+  const latest = [...data.points].reverse().find((p) => p.weight != null);
+  const c = data.compare;
+  const kg = (v) => `${fmt1(v)}<small> kg</small>`;
+  const kgChange = (v) => `${sign(Math.round(v * 10))}${kg(Math.abs(v))}`;
+  const tiles = [statTile(kg(latest.weight), `gewogen am ${sinceText(latest.date)}`)];
+  if (c) {
+    tiles.push(statTile(kgChange(c.measured_kg), `gewogen seit ${sinceText(c.since)}`));
+    if (c.estimated_kg != null) tiles.push(statTile(kgChange(c.estimated_kg), "laut Kalorienbilanz"));
+  }
+  $("#weight-stats").classList.toggle("two", tiles.length === 2);
+  $("#weight-stats").classList.toggle("one", tiles.length === 1);
+  $("#weight-stats").innerHTML = tiles.join("");
   chart.innerHTML = `
     ${trendSvg({
       points: data.points,
@@ -1502,14 +1704,11 @@ function renderWeight(data) {
       ${data.points.some((p) => p.estimate != null) ? '<span><i class="lg-est"></i>laut Kalorienbilanz</span>' : ""}
     </div>`;
 
-  const c = data.compare;
   let text = "";
   if (c) {
-    const since = parseDay(c.since).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
-    text = `Seit ${since}: gewogen ${signedKg(c.measured_kg)}`;
-    text += c.estimated_kg != null ? `, laut Kalorienbilanz ${signedKg(c.estimated_kg)}.` : ".";
-    text +=
-      " Kurzfristig schwankt die Waage um 1–2 kg (Wasser). Laufen beide Linien über Wochen deutlich " +
+    text =
+      "Die gestrichelte Linie zeigt, wie sich dein Gewicht laut deinen Einträgen und deinem Verbrauch entwickeln " +
+      "müsste. Kurzfristig schwankt die Waage um 1–2 kg (Wasser). Laufen beide Linien über Wochen deutlich " +
       "auseinander, wird wohl etwas zu wenig eingetragen oder der Verbrauch ist anders als geschätzt – " +
       "dann das Kalorienziel anpassen.";
   } else {
@@ -1541,19 +1740,27 @@ function renderBody(data) {
     ? chart("lean", "kg", "c-lean", `Magermasse der letzten ${data.days} Tage`)
     : "";
 
-  const since = (c) => parseDay(c.since).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
-  const parts = [];
   const fat = data.body_fat_change;
   const lean = data.lean_change;
-  if (fat) {
-    parts.push(
-      `Körperfett ${fmt1(fat.from)} → ${fmt1(fat.to)} % (${sign(Math.round(fat.change * 10))}${fmt1(Math.abs(fat.change))} Prozentpunkte)`,
-    );
-  }
-  if (lean) parts.push(`Magermasse ${fmt1(lean.from)} → ${fmt1(lean.to)} kg (${signedKg(lean.change)})`);
-  let text = parts.length
-    ? `Seit ${since(fat || lean)}, jeweils Ø ${data.avg_days} Tage: ${parts.join(", ")}. `
-    : "Sobald Messungen über mehr als eine Woche da sind, steht hier die Veränderung. ";
+  const lastAvg = (key) => {
+    const p = [...data.points].reverse().find((x) => x[`${key}_avg`] != null);
+    return p ? p[`${key}_avg`] : null;
+  };
+  const change = (c, unit, better) => {
+    if (!c) return null;
+    const rating = Math.abs(c.change) < 0.05 ? "" : (c.change < 0) === (better === "down") ? "good" : "bad";
+    const number = `${sign(Math.round(c.change * 10))}${fmt1(Math.abs(c.change))}`;
+    return { text: `${number} ${unit} seit ${sinceText(c.since)}`, rating };
+  };
+  const tiles = [];
+  const fatNow = lastAvg("body_fat");
+  const leanNow = lastAvg("lean");
+  if (fatNow != null) tiles.push(statTile(`${fmt1(fatNow)}<small> %</small>`, "Körperfett (Ø 7 Tage)", change(fat, "Pkt.", "down")));
+  if (leanNow != null) tiles.push(statTile(`${fmt1(leanNow)}<small> kg</small>`, "Magermasse (Ø 7 Tage)", change(lean, "kg", "up")));
+  $("#body-stats").innerHTML = tiles.join("");
+  $("#body-stats").hidden = !tiles.length;
+
+  let text = fat || lean ? "" : "Sobald Messungen über mehr als eine Woche da sind, steht oben die Veränderung. ";
   text +=
     "Die Waage schätzt das per Strommessung – einzelne Werte schwanken je nach Wasserhaushalt oft um " +
     "1–2 Prozentpunkte. Aussagekräftig ist nur der Trend über Wochen, am besten immer zur gleichen Zeit " +
@@ -1602,7 +1809,6 @@ function renderChart({ goal, days }) {
     <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Kalorien der letzten 30 Tage">
       ${bars}
       <line class="goal-line" x1="0" x2="${width}" y1="${goalY}" y2="${goalY}"></line>
-      <text x="${width}" y="${Number(goalY) - 3}" text-anchor="end">Ziel ${fmt(goal)}</text>
       ${labels}
     </svg>`;
 }
@@ -1616,45 +1822,35 @@ function renderHistoryStats({ goal, days }) {
   const avg30 = average(days);
   const logged = days.filter((d) => d.meals > 0);
   const onTarget = logged.filter((d) => d.kcal <= goal).length;
+  const kcal = (v) => (v == null ? "–" : `${fmt(v)}<small> kcal</small>`);
   $("#history-stats").innerHTML = `
-    <div class="stat"><b>${avg7 == null ? "–" : fmt(avg7)}</b><span>Ø 7 Tage</span></div>
-    <div class="stat"><b>${avg30 == null ? "–" : fmt(avg30)}</b><span>Ø 30 Tage</span></div>
-    <div class="stat"><b>${onTarget}/${logged.length}</b><span>Tage im Ziel</span></div>`;
+    <div class="stat"><b>${kcal(avg7)}</b><span>Ø 7 Tage</span></div>
+    <div class="stat"><b>${kcal(avg30)}</b><span>Ø 30 Tage</span></div>
+    <div class="stat"><b>${onTarget}<small> / ${logged.length}</small></b><span>Tage im Ziel</span></div>`;
+  $("#chart-goal").textContent = `Ziel ${fmt(goal)} kcal`;
 }
 
 function renderHistoryEnergy(e) {
-  let text = "";
+  const el = $("#history-energy");
   if (e.est_change_kg != null) {
-    text =
-      `Energiebilanz: Ø ${signed(e.avg_balance)} kcal pro Tag – das entspricht geschätzt ` +
-      `${signedKg(e.est_change_kg)} in 30 Tagen (aus ${e.days_counted} vollständig erfassten Tagen).`;
+    el.innerHTML =
+      `Energiebilanz <b>Ø ${esc(signed(e.avg_balance))} kcal</b> pro Tag ≈ <b>${esc(signedKg(e.est_change_kg))}</b> in 30 Tagen` +
+      `<span class="muted"> · aus ${e.days_counted} vollständig erfassten Tagen</span>`;
   } else if (e.profile_missing) {
-    text = "Mit Körperdaten in den Einstellungen schätzt die App auch, wie sich dein Gewicht entwickelt.";
+    el.textContent = "Mit Körperdaten in den Einstellungen schätzt die App auch, wie sich dein Gewicht entwickelt.";
+  } else {
+    el.textContent = "";
   }
-  if (e.measured_change_kg != null) {
-    text += ` Gewogen: ${fmt1(e.weight_from)} → ${fmt1(e.weight_to)} kg (${signedKg(e.measured_change_kg)}).`;
-  }
-  $("#history-energy").textContent = text.trim();
+  el.hidden = !el.textContent;
 }
 
-function renderHistoryList({ goal, days }) {
-  const logged = days.filter((d) => d.meals > 0).reverse();
-  $("#history-list").innerHTML = logged.length
-    ? logged
-        .map((d) => {
-          const pct = Math.min(100, (d.kcal / goal) * 100);
-          return `
-            <li>
-              <button class="history-item" type="button" data-day="${d.date}">
-                <span>${esc(dayLabel(d.date))} <span class="muted small">· ${d.meals} ${d.meals === 1 ? "Eintrag" : "Einträge"}</span></span>
-                <span class="hkcal">${fmt(d.kcal)} kcal</span>
-                <span class="hbar"><i class="${d.kcal > goal ? "over" : ""}" style="width:${pct.toFixed(1)}%"></i></span>
-              </button>
-            </li>`;
-        })
-        .join("")
-    : `<li class="empty"><p class="muted">In den letzten 30 Tagen gibt es noch keine Einträge.</p></li>`;
+/* Kennzahl-Kachel: Wert, Beschriftung und optional eine Veränderung (grün = günstig, orange = ungünstig) */
+function statTile(value, label, change = null) {
+  const chg = change ? `<em class="chg ${change.rating || ""}">${esc(change.text)}</em>` : "";
+  return `<div class="stat"><b>${value}</b><span>${esc(label)}</span>${chg}</div>`;
 }
+const sinceText = (day) => parseDay(day).toLocaleDateString("de-DE", { day: "numeric", month: "numeric" });
+
 
 /* ================================================================ Wochenbericht */
 
@@ -1892,6 +2088,7 @@ async function loadMonth() {
 
 function goToMonth(month) {
   state.month = month;
+  showHist("month");
   showView("history");
   loadHistory();
   window.scrollTo({ top: 0 });
@@ -2525,6 +2722,7 @@ function renderMe() {
   $("#user-initial").textContent = (state.me.display_name || "?").trim().charAt(0).toUpperCase();
   $("#week-dot").hidden = !state.me.unread_report;
   $("#history-dot").hidden = !state.me.unread_month;
+  $("#month-dot").hidden = !state.me.unread_month;
 }
 
 /* ================================================================ Navigation */
@@ -2608,9 +2806,9 @@ function bindEvents() {
     if (meal) openMealDialog(meal);
   });
 
-  $("#history-list").addEventListener("click", (event) => {
-    const item = event.target.closest("[data-day]");
-    if (item) goToDay(item.dataset.day);
+  $(".hist-seg").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-hist]");
+    if (button) showHist(button.dataset.hist);
   });
   $("#chart").addEventListener("click", (event) => {
     const hit = event.target.closest("[data-day]");
@@ -2630,7 +2828,17 @@ function bindEvents() {
   $("#form-add").addEventListener("submit", onAddSubmit);
   $("#barcode-open").addEventListener("click", () => openBarcodeDialog("meal"));
   $("#add-recipe-list").addEventListener("click", onRecipeChipClick);
-  $("#recipe-new-open").addEventListener("click", () => openRecipeEditor(null, { then: "entry" }));
+  $("#add-pick .seg").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-pick]");
+    if (button) showPick(button.dataset.pick);
+  });
+  let pick = "recent";
+  try {
+    pick = localStorage.getItem("kalorien.pick") || "recent";
+  } catch {
+    /* privater Modus */
+  }
+  showPick(pick);
   $("#recipe-amounts").addEventListener("input", onRecipeAmountInput);
   $("#recipe-amounts").addEventListener("click", onRecipeStep);
   $("#recipe-reset").addEventListener("click", onRecipeReset);
@@ -2653,6 +2861,11 @@ function bindEvents() {
     }
   });
   $("#product-amount").addEventListener("input", updateProductSum);
+  $("#product-share-user").addEventListener("change", updateProductSum);
+  $("#product-share-amount").addEventListener("input", () => {
+    state.shareAmountTouched = true;
+    updateProductSum();
+  });
   $("#product-presets").addEventListener("click", onPresetClick);
   $("#barcode-again").addEventListener("click", onBarcodeAgain);
   $("#form-barcode").addEventListener("submit", onBarcodeSubmit);
@@ -2725,7 +2938,7 @@ async function init() {
     openFromUrl(location.href);
     history.replaceState(null, "", "/");
   } else if (state.me.unread_month) {
-    toast("🗓️ Dein Monatsbericht ist da – siehe „Verlauf“");
+    toast("🗓️ Dein Monatsbericht ist da – siehe „Verlauf“ → Monatsbericht");
   } else if (state.me.unread_report) {
     toast("📊 Dein Wochenbericht ist da – siehe „Woche“");
   }

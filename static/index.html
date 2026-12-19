@@ -69,8 +69,13 @@
     </section>
 
     <section id="view-history" hidden>
+      <div class="seg hist-seg" role="tablist" aria-label="Verlauf">
+        <button type="button" role="tab" data-hist="trends" aria-selected="true">📈 Trends</button>
+        <button type="button" role="tab" data-hist="month" aria-selected="false">🗓️ Monatsbericht<i class="tab-dot" id="month-dot" hidden></i></button>
+      </div>
+
+      <div id="hist-month" hidden>
       <div class="card" id="month-card">
-        <h2 class="card-title">Monatsbericht</h2>
         <div class="daynav month-nav">
           <button id="prev-month" class="icon-btn" type="button" aria-label="Vorheriger Monat">‹</button>
           <button id="month-label" class="day-label" type="button" title="Zum letzten Monat"></button>
@@ -84,19 +89,30 @@
         <p>Die KI schreibt deinen Monatsbericht …</p>
         <p class="muted small">Das dauert meist 30–90 Sekunden.</p>
       </div>
+      </div>
+
+      <div id="hist-trends">
       <div class="card">
-        <h2 class="card-title">Letzte 30 Tage</h2>
+        <h2 class="card-title">Kalorien <span class="title-sub">· letzte 30 Tage</span></h2>
+        <div id="history-stats" class="stat-row stat-top"></div>
         <div id="chart" class="chart"></div>
-        <div id="history-stats" class="stat-row"></div>
-        <p class="hint" id="history-energy"></p>
+        <div class="chart-note"><span><i class="lg-goal"></i><span id="chart-goal">Ziel</span></span>
+          <span>Balken antippen öffnet den Tag</span></div>
+        <p class="summary-line" id="history-energy"></p>
       </div>
       <div class="card">
-        <h2 class="card-title">Gewicht · letzte 90 Tage</h2>
+        <h2 class="card-title">Gewicht <span class="title-sub">· letzte 90 Tage</span></h2>
+        <div id="weight-stats" class="stat-row stat-top" hidden></div>
         <div id="weight-chart" class="chart weight-chart"></div>
-        <p class="hint" id="weight-hint"></p>
+        <p class="hint" id="weight-empty" hidden></p>
+        <details class="explain" id="weight-explain" hidden>
+          <summary>Wie lese ich das?</summary>
+          <p id="weight-hint"></p>
+        </details>
       </div>
       <div class="card" id="body-card" hidden>
-        <h2 class="card-title">Körperfett &amp; Magermasse · letzte 90 Tage</h2>
+        <h2 class="card-title">Körperfett &amp; Magermasse <span class="title-sub">· 90 Tage</span></h2>
+        <div id="body-stats" class="stat-row stat-top two"></div>
         <div id="fat-block">
           <h3 class="chart-sub">Körperfett in %</h3>
           <div id="fat-chart" class="chart weight-chart"></div>
@@ -109,9 +125,12 @@
           <span><i class="lg-dot"></i>Messung</span>
           <span><i class="lg-avg"></i>Ø 7 Tage</span>
         </div>
-        <p class="hint" id="body-hint"></p>
+        <details class="explain">
+          <summary>Wie lese ich das?</summary>
+          <p id="body-hint"></p>
+        </details>
       </div>
-      <ul class="history-list" id="history-list"></ul>
+      </div>
     </section>
   </main>
 
@@ -124,14 +143,20 @@
     <form id="form-add" novalidate>
       <h2 tabindex="-1" autofocus>Mahlzeit erfassen</h2>
 
-      <div class="quick" id="add-recipes" hidden>
-        <span class="quick-title">Meine Gerichte – Mengen anpassen und eintragen</span>
-        <div class="quick-list" id="add-recipe-list"></div>
-      </div>
-
-      <div class="quick" id="add-quick" hidden>
-        <span class="quick-title">Nochmal essen – ein Tipp genügt</span>
-        <div class="quick-list" id="add-quick-list"></div>
+      <div class="quick" id="add-pick">
+        <div class="seg" role="tablist" aria-label="Schnell eintragen">
+          <button type="button" role="tab" data-pick="recent" aria-selected="true">🕘 Kürzlich gegessen</button>
+          <button type="button" role="tab" data-pick="fav" aria-selected="false">⭐ Favoriten</button>
+        </div>
+        <div id="pick-recent">
+          <div class="quick-list" id="add-quick-list"></div>
+          <p class="quick-hint" id="add-quick-hint">Antippen trägt das Gericht sofort noch einmal ein – ohne KI.</p>
+        </div>
+        <div id="pick-fav" hidden>
+          <div class="quick-list" id="add-recipe-list"></div>
+          <p class="quick-hint" id="add-recipe-hint">Antippen → Mengen anpassen und eintragen. Favoriten speicherst du
+            bei einer Mahlzeit mit „⭐ Als Favorit speichern“ oder hier mit „＋ Neues Gericht“.</p>
+        </div>
       </div>
 
       <label class="photo-pick" id="photo-pick">
@@ -148,10 +173,6 @@
         <span>Aus der Packung? <b>Barcode scannen</b><small>Genaue Werte von Open Food Facts, ohne KI-Kosten</small></span>
       </button>
 
-      <button type="button" class="barcode-open" id="recipe-new-open" hidden>
-        <span class="barcode-icon" aria-hidden="true">🍲</span>
-        <span>Oft dasselbe aus ein paar Zutaten? <b>Als eigenes Gericht speichern</b><small>Danach mit einem Tipp eintragen und die Mengen schnell anpassen</small></span>
-      </button>
 
       <label class="field">
         <span>Beschreibung <em>(optional)</em></span>
@@ -241,6 +262,17 @@
         <div class="preset-chips" id="product-presets"></div>
         <p class="product-sum" id="product-sum"></p>
         <p class="hint" id="product-when"></p>
+        <div class="field share" id="product-share" hidden>
+          <span>Gemeinsam gegessen?</span>
+          <select id="product-share-user"></select>
+          <div class="share-portion" id="product-share-row" hidden>
+            <label class="field">
+              <span>Wie viel hatte <b id="product-share-name"></b>? (in <span id="product-share-unit">g</span>)</span>
+              <input type="text" id="product-share-amount" inputmode="decimal" autocomplete="off">
+            </label>
+            <p class="hint" id="product-share-sum"></p>
+          </div>
+        </div>
         <button type="button" class="link-btn" id="barcode-again">Andere Packung scannen</button>
       </div>
 
@@ -501,7 +533,7 @@
     </div>
   </dialog>
 
-  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" popover="manual" hidden></div>
 
   <script src="/static/app.js" defer></script>
 </body>
