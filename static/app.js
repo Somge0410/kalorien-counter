@@ -1459,14 +1459,18 @@ function renderMealDetail(meal) {
         <table class="items"><tbody>
           ${meal.items
             .map(
-              (item) => `
-            <tr>
-              <td>${esc(item.name)}<span class="portion">${esc(item.portion)}</span></td>
-              <td>${fmt(item.kcal)} kcal</td>
+              (item, index) => `
+            <tr class="item-row${item.changed ? " changed" : ""}${item.removed ? " removed" : ""}" data-index="${index}">
+              <td><span class="item-name">${esc(item.name)}</span><span class="portion">${esc(item.portion)}${
+                item.changed && !item.removed ? ` <small>· statt ${esc(item.base_portion)}</small>` : ""
+              }</span></td>
+              <td>${item.removed ? "–" : `${fmt(item.kcal)} kcal`}</td>
             </tr>`,
             )
             .join("")}
-        </tbody></table>`;
+        </tbody></table>
+        <div class="item-edit" id="item-edit" hidden></div>
+        ${localStorage.getItem("itemEditUsed") ? "" : '<p class="items-hint">Lange auf eine Zutat drücken, um ihre Menge zu ändern.</p>'}`;
     }
     if (meal.notes) body += `<div class="note"><p>💡 ${esc(meal.notes)}</p></div>`;
     if (meal.model_label) {
@@ -1618,6 +1622,152 @@ async function onMealDetailSubmit(event) {
   }
 }
 
+/* ---------------------------------------------- Menge einer Zutat ändern (lange drücken) */
+const ITEM_FACTORS = [
+  [0.5, "½"],
+  [0.75, "¾"],
+  [1.25, "1¼"],
+  [1.5, "1½"],
+  [2, "2×"],
+];
+
+const roundAmount = (value, unit) => (unit === "x" ? Math.round(value * 100) / 100 : Math.round(value * 10) / 10);
+const amountLabel = (amount, item) =>
+  item.unit === "x" ? `${decimal(amount)} × ${item.base_portion}` : `${decimal(amount)} ${item.unit}`;
+
+function bindItemLongPress() {
+  const box = $("#meal-detail");
+  let timer = null;
+  let start = null;
+  const cancel = () => {
+    clearTimeout(timer);
+    timer = null;
+  };
+  box.addEventListener("pointerdown", (event) => {
+    const row = event.target.closest(".item-row");
+    if (!row || event.button > 0) return;
+    start = { x: event.clientX, y: event.clientY };
+    cancel();
+    timer = setTimeout(() => {
+      timer = null;
+      if (navigator.vibrate) navigator.vibrate(15);
+      showItemEditor(Number(row.dataset.index));
+    }, 450);
+  });
+  box.addEventListener("pointermove", (event) => {
+    if (timer && start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10) cancel();
+  });
+  ["pointerup", "pointercancel", "pointerleave"].forEach((type) => box.addEventListener(type, cancel));
+  $("#dlg-meal").addEventListener("scroll", cancel, { passive: true });
+  box.addEventListener("contextmenu", (event) => {
+    const row = event.target.closest(".item-row");
+    if (!row) return;
+    event.preventDefault(); // Rechtsklick am PC, langes Drücken auf Android
+    cancel();
+    showItemEditor(Number(row.dataset.index));
+  });
+  box.addEventListener("input", (event) => {
+    if (event.target.id === "ie-amount") updateItemPreview();
+  });
+  box.addEventListener("keydown", (event) => {
+    if (event.target.id === "ie-amount" && event.key === "Enter") {
+      event.preventDefault();
+      box.querySelector('[data-ie="ok"]').click();
+    }
+  });
+}
+
+function showItemEditor(index) {
+  const meal = state.currentMeal;
+  const item = meal && meal.items[index];
+  const panel = $("#item-edit");
+  if (!item || !panel) return;
+  state.itemEdit = { index, item, mealId: meal.id };
+  $$("#meal-detail .item-row").forEach((row) => row.classList.toggle("selected", Number(row.dataset.index) === index));
+  const unitless = item.unit === "x";
+  const estimated = unitless ? item.base_portion : `${decimal(item.base_amount)} ${item.unit}`;
+  panel.innerHTML = `
+    <div class="ie-head"><b>${esc(item.name)}</b><span>geschätzt: ${esc(estimated)}</span></div>
+    <div class="ie-input">
+      <input type="number" id="ie-amount" min="0" step="any" inputmode="decimal"
+        value="${item.removed ? item.base_amount : item.amount}" aria-label="Menge">
+      <span class="ie-unit">${unitless ? `× ${esc(item.base_portion)}` : item.unit}</span>
+      <span class="ie-kcal" id="ie-kcal"></span>
+    </div>
+    <div class="ie-chips">${ITEM_FACTORS.map(
+      ([factor, label]) => `<button type="button" data-ie-factor="${factor}">${label}</button>`,
+    ).join("")}</div>
+    <div class="ie-actions">
+      ${item.removed ? "<span></span>" : '<button type="button" class="btn ghost small" data-ie="remove">Weglassen</button>'}
+      <span class="ie-right">
+        <button type="button" class="btn secondary small" data-ie="cancel">Abbrechen</button>
+        <button type="button" class="btn primary small" data-ie="ok">${item.removed ? "Wieder dazu" : "Übernehmen"}</button>
+      </span>
+    </div>`;
+  panel.hidden = false;
+  updateItemPreview();
+  $$(".items-hint").forEach((hint) => hint.remove());
+  panel.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+function hideItemEditor() {
+  const panel = $("#item-edit");
+  if (panel) panel.hidden = true;
+  $$("#meal-detail .item-row.selected").forEach((row) => row.classList.remove("selected"));
+  state.itemEdit = null;
+}
+
+function updateItemPreview() {
+  const edit = state.itemEdit;
+  const out = $("#ie-kcal");
+  if (!edit || !out) return;
+  const amount = Number(String($("#ie-amount").value).replace(",", "."));
+  if ($("#ie-amount").value === "" || !(amount >= 0)) {
+    out.textContent = "";
+    return;
+  }
+  const kcal = Math.round((edit.item.base_kcal * amount) / edit.item.base_amount);
+  const diff = kcal - (edit.item.removed ? 0 : edit.item.kcal);
+  out.innerHTML = `≈ ${fmt(kcal)} kcal${diff ? ` <small>(${diff > 0 ? "+" : "−"}${fmt(Math.abs(diff))})</small>` : ""}`;
+}
+
+async function saveItemAmount(amount, undo = false) {
+  const edit = state.itemEdit;
+  const meal = state.currentMeal;
+  if (!edit || !meal || meal.id !== edit.mealId) return;
+  const { index, item } = edit;
+  try {
+    const updated = await api(`/api/meals/${meal.id}/items/${index}`, { method: "PATCH", json: { amount } });
+    localStorage.setItem("itemEditUsed", "1");
+    state.itemEdit = null;
+    if ($("#dlg-meal").open && state.currentMeal && state.currentMeal.id === updated.id) {
+      state.currentMeal = updated;
+      renderMealDetail(updated);
+    }
+    loadDay();
+    if (undo) {
+      toast("Rückgängig gemacht");
+      return;
+    }
+    const diff = updated.kcal - meal.kcal;
+    const what = amount === 0 ? "weggelassen" : amountLabel(amount, item);
+    const previous = item.removed ? 0 : item.amount;
+    toast(
+      `${item.name}: ${what} · ${diff >= 0 ? "+" : "−"}${fmt(Math.abs(diff))} kcal`,
+      false,
+      {
+        label: "Rückgängig",
+        run: () => {
+          state.itemEdit = { index, item, mealId: updated.id };
+          saveItemAmount(previous, true);
+        },
+      },
+    );
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 async function reanalyze(meal, description) {
   const dialog = $("#dlg-meal");
   setBusy(dialog, $("#meal-busy"), true);
@@ -1636,6 +1786,21 @@ async function reanalyze(meal, description) {
 
 async function onMealDetailClick(event) {
   const meal = state.currentMeal;
+  const factor = event.target.closest("[data-ie-factor]");
+  if (factor) {
+    const item = state.itemEdit && state.itemEdit.item;
+    if (item) $("#ie-amount").value = roundAmount(Number(factor.dataset.ieFactor) * item.base_amount, item.unit);
+    updateItemPreview();
+    return;
+  }
+  const ie = event.target.closest("[data-ie]")?.dataset.ie;
+  if (ie === "cancel") return hideItemEditor();
+  if (ie === "remove") return saveItemAmount(0);
+  if (ie === "ok") {
+    const amount = Number(String($("#ie-amount").value).replace(",", "."));
+    if ($("#ie-amount").value === "" || !(amount >= 0)) return toast("Bitte eine Menge eingeben", true);
+    return saveItemAmount(amount);
+  }
   const action = event.target.closest("[data-action]")?.dataset.action;
   if (!meal || !action) return;
   if (action === "retry") {
@@ -1647,7 +1812,12 @@ async function onMealDetailClick(event) {
       fromMeal: meal.id,
       name: meal.dish_name || "",
       ingredients: packaged ? [packaged] : null,
-      lines: packaged ? "" : meal.items.map((item) => `${item.portion} ${item.name}`).join("\n"),
+      lines: packaged
+        ? ""
+        : meal.items
+            .filter((item) => !item.removed)
+            .map((item) => `${item.portion} ${item.name}`)
+            .join("\n"),
     });
   } else if (action === "recipe-again") {
     try {
@@ -3097,6 +3267,7 @@ function bindEvents() {
   $("#add-photo").addEventListener("change", onPhotoChosen);
   $("#add-quick-list").addEventListener("click", onQuickClick);
   bindQuickLongPress();
+  bindItemLongPress();
   $("#qp-ok").addEventListener("click", onQuickPortionOk);
   $("#qp-cancel").addEventListener("click", hideQuickPortion);
   $("#form-reset").addEventListener("submit", onResetSubmit);

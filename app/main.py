@@ -18,6 +18,7 @@ from starlette.background import BackgroundTask
 from starlette.middleware.sessions import SessionMiddleware
 
 from . import ai, auth, backup, config, db, energy, health, images, monthly, products, push, recipes, reports
+from . import items as meal_items
 
 log = logging.getLogger("kalorien")
 
@@ -167,7 +168,7 @@ def meal_out(conn: sqlite3.Connection | None, row: sqlite3.Row) -> dict:
         "fiber_g": row["fiber_g"],
         "sugar_g": row["sugar_g"],
         "confidence": row["confidence"],
-        "items": json.loads(row["items_json"]) if row["items_json"] else [],
+        "items": [meal_items.view(item) for item in json.loads(row["items_json"] or "[]") if isinstance(item, dict)],
         "notes": row["ai_notes"],
         "model": row["ai_model"],
         "model_label": ai.model_label(row["ai_model"]),
@@ -235,7 +236,7 @@ def run_analysis(conn: sqlite3.Connection, meal: sqlite3.Row) -> None:
             optional_grams(result.get("fiber_g")),
             optional_grams(result.get("sugar_g")),
             result["confidence"],
-            json.dumps(result["items"], ensure_ascii=False),
+            json.dumps(meal_items.clean_ai(result["items"]), ensure_ascii=False),
             result["notes"].strip(),
             result.get("model"),
             meal["id"],
@@ -669,8 +670,10 @@ def scaled_values(source: sqlite3.Row, factor: float) -> dict:
     for item in items:
         if isinstance(item.get("kcal"), (int, float)):
             item["kcal"] = round(item["kcal"] * factor)
-        if not same and item.get("portion"):
-            item["portion"] = f"{item['portion']} × {factor_text}"
+        if not same:
+            meal_items.scale(item, factor)
+            if item.get("portion"):
+                item["portion"] = f"{item['portion']} × {factor_text}"
     kcal = round(source["kcal"] * factor)
     return {
         "kcal": kcal,
@@ -898,6 +901,43 @@ def update_meal(
     return meal_out(conn, get_meal(conn, meal_id, user["id"]))
 
 
+class ItemAmountIn(BaseModel):
+    amount: float = Field(ge=0, le=10 * meal_items.MAX_AMOUNT)
+
+
+@app.patch("/api/meals/{meal_id}/items/{index}")
+def update_meal_item(
+    meal_id: int,
+    index: int,
+    body: ItemAmountIn,
+    user=Depends(current_user),
+    conn: sqlite3.Connection = Depends(db.get_db),
+):
+    """Menge einer Zutat ändern (0 = weglassen): Kalorien und Nährwerte der Mahlzeit ändern sich mit."""
+    meal = get_meal(conn, meal_id, user["id"])
+    if meal["status"] != "ok":
+        raise HTTPException(400, "Die Mahlzeit ist noch nicht geschätzt.")
+    items = [item for item in json.loads(meal["items_json"] or "[]") if isinstance(item, dict)]
+    if not 0 <= index < len(items):
+        raise HTTPException(404, "Diesen Bestandteil gibt es nicht.")
+    try:
+        values = meal_items.set_amount(meal, items, index, body.amount)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc))
+    conn.execute(
+        """UPDATE meals SET kcal = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, sugar_g = ?,
+               items_json = ?, updated_at = datetime('now') WHERE id = ?""",
+        (
+            values["kcal"],
+            *(values[key] for key in meal_items.MACROS),
+            json.dumps(items, ensure_ascii=False),
+            meal_id,
+        ),
+    )
+    conn.commit()
+    return meal_out(conn, get_meal(conn, meal_id, user["id"]))
+
+
 class ReanalyzeIn(BaseModel):
     description: str | None = Field(default=None, max_length=1000)
 
@@ -1026,7 +1066,19 @@ def insert_product_meal(
             values["fat_g"],
             values["fiber_g"],
             values["sugar_g"],
-            json.dumps([{"name": name, "portion": amount_text, "kcal": values["kcal"]}], ensure_ascii=False),
+            json.dumps(
+                [
+                    {
+                        "name": name,
+                        "portion": amount_text,
+                        "amount": amount,
+                        "unit": unit,
+                        "kcal": values["kcal"],
+                        **{key: values[key] for key in meal_items.MACROS if values.get(key) is not None},
+                    }
+                ],
+                ensure_ascii=False,
+            ),
             note,
             shared_from,
         ),

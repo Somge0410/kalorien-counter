@@ -53,6 +53,9 @@ So gehst du vor:
 - Erkenne alle Bestandteile (Hauptkomponente, Beilagen, Soßen, Toppings, Getränke) und schätze \
 für jeden die Menge in Gramm bzw. Millilitern. Nutze Größenhinweise im Bild wie Teller (meist \
 24–28 cm), Schüsseln, Besteck, Hände oder Verpackungen.
+- Zu jedem Bestandteil gehören: portion als kurzer Text (z. B. „250 g“ oder „1 Scheibe (40 g)“), \
+amount als Zahl in unit (g oder ml, bei „1 Scheibe (40 g)“ also 40), kcal sowie protein_g, carbs_g \
+und fat_g. Die Bestandteile zusammen ergeben ungefähr die Gesamtwerte.
 - Berücksichtige typische versteckte Kalorien: Bratfett, Öl im Dressing, Butter, Zucker in \
 Getränken, Soßen, Panade.
 - Die Beschreibung des Nutzers hat Vorrang vor deinem visuellen Eindruck (z. B. „nur die Hälfte \
@@ -87,9 +90,14 @@ RESULT_SCHEMA = {
                 "properties": {
                     "name": {"type": "string"},
                     "portion": {"type": "string", "description": "z. B. '250 g' oder '1 Scheibe (40 g)'"},
+                    "amount": {"type": "number", "description": "Menge als Zahl in unit"},
+                    "unit": {"type": "string", "enum": ["g", "ml"]},
                     "kcal": {"type": "integer"},
+                    "protein_g": {"type": "number"},
+                    "carbs_g": {"type": "number"},
+                    "fat_g": {"type": "number"},
                 },
-                "required": ["name", "portion", "kcal"],
+                "required": ["name", "portion", "amount", "unit", "kcal", "protein_g", "carbs_g", "fat_g"],
                 "additionalProperties": False,
             },
         },
@@ -653,9 +661,12 @@ def _fake_estimate(description: str | None, model: str) -> dict:
         "is_food": True,
         "dish_name": "Testgericht" + (f" ({description[:30]})" if description else ""),
         "items": [
-            {"name": "Nudeln, gekocht", "portion": "250 g", "kcal": 375},
-            {"name": "Tomatensoße", "portion": "150 g", "kcal": 120},
-            {"name": "Parmesan", "portion": "10 g", "kcal": 40},
+            {"name": "Nudeln, gekocht", "portion": "250 g", "amount": 250, "unit": "g", "kcal": 375,
+             "protein_g": 13.0, "carbs_g": 75.0, "fat_g": 2.0},
+            {"name": "Tomatensoße", "portion": "150 g", "amount": 150, "unit": "g", "kcal": 120,
+             "protein_g": 3.0, "carbs_g": 13.0, "fat_g": 5.0},
+            {"name": "Parmesan", "portion": "1 EL (10 g)", "amount": 10, "unit": "g", "kcal": 40,
+             "protein_g": 3.5, "carbs_g": 0.0, "fat_g": 2.5},
         ],
         "kcal_total": 535,
         "kcal_min": 450,

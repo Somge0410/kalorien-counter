@@ -65,11 +65,19 @@ def totals(ingredients: list[dict], amounts: list[float] | None = None) -> dict:
         factor = amount / 100
         item_kcal = math.floor(ingredient["kcal_100"] * factor + 0.5)  # kaufmännisch runden, wie in der App
         kcal += item_kcal
-        items.append({"name": ingredient["name"], "portion": amount_text(amount, ingredient["unit"]), "kcal": item_kcal})
+        item = {
+            "name": ingredient["name"],
+            "portion": amount_text(amount, ingredient["unit"]),
+            "amount": round(amount, 1),
+            "unit": ingredient["unit"],
+            "kcal": item_kcal,
+        }
         for m in MACROS:
             value = ingredient.get(f"{m}_100")
             if value is not None:
                 macros[f"{m}_g"] = (macros[f"{m}_g"] or 0) + value * factor
+                item[f"{m}_g"] = round(value * factor, 1)
+        items.append(item)
     return {
         "kcal": kcal,
         **{key: None if value is None else round(value, 1) for key, value in macros.items()},

@@ -454,6 +454,33 @@ dialog.sheet:has(.busy:not([hidden])) { overflow: hidden; }
 .items td { padding: 8px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
 .items td:last-child { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; padding-left: 12px; }
 .items .portion { display: block; color: var(--muted); font-size: 0.82rem; }
+.items .portion small { font-size: 0.78rem; opacity: 0.8; }
+
+/* Zutaten: lange drücken → Menge ändern */
+.item-row { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; cursor: context-menu; }
+.item-row td { transition: background 0.15s; }
+.item-row.selected td { background: var(--soft); }
+.item-row.selected td:first-child { box-shadow: inset 3px 0 0 var(--accent); padding-left: 8px; }
+.item-row.changed .portion { color: var(--accent-strong); }
+.item-row.removed td, .item-row.removed .portion { color: var(--muted); }
+.item-row.removed .item-name { text-decoration: line-through; }
+.items-hint { margin: 6px 0 0; font-size: 0.78rem; color: var(--muted); }
+.item-edit { display: flex; flex-direction: column; gap: 10px; margin-top: 8px; padding: 12px;
+  border-radius: var(--radius-sm); background: var(--soft); }
+.ie-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; font-size: 0.92rem; }
+.ie-head span { font-size: 0.8rem; color: var(--muted); white-space: nowrap; }
+.ie-input { display: flex; align-items: center; gap: 8px; }
+.ie-input input { width: 6.5em; min-height: 40px; padding: 6px 10px; font-size: 1rem; }
+.ie-unit { color: var(--muted); font-size: 0.9rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ie-kcal { margin-left: auto; font-weight: 600; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.ie-kcal small { font-weight: 400; color: var(--muted); }
+.ie-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.ie-chips button { border: 0; border-radius: 999px; padding: 6px 12px; background: var(--bg); color: var(--text);
+  font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer; }
+.ie-actions { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.ie-actions .btn.small { padding: 6px 12px; }
+.ie-actions .btn.ghost { padding-left: 0; padding-right: 4px; }
+.ie-right { display: flex; gap: 6px; margin-left: auto; }
 
 .note { margin-top: 14px; padding: 12px 14px; border-radius: var(--radius-sm); background: var(--soft); font-size: 0.9rem; }
 .note.error { background: var(--danger-soft); color: var(--danger); }

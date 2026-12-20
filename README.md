@@ -7,7 +7,8 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 📷 Foto aufnehmen oder aus der Galerie wählen, optional Beschreibung („halbe Portion“, „mit Hafermilch“)
 - 🔢 Schätzung mit Kalorien, Spanne, Eiweiß/Kohlenhydraten/Fett, Ballaststoffen und Zucker und den
   einzelnen Bestandteilen
-- ✏️ Werte korrigieren oder mit einem Hinweis neu schätzen lassen
+- ✏️ Werte korrigieren oder mit einem Hinweis neu schätzen lassen; die Menge einzelner Zutaten
+  ändern („125 g statt 100 g Kichererbsen“) – Kalorien und Nährwerte rechnen sich mit
 - 🔁 Kürzlich Gegessenes mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten, auf Wunsch
   mit anderer Portion, mit „Rückgängig“
 - ▥ Verpacktes per Barcode: genaue Nährwerte von Open Food Facts, ohne KI-Kosten
@@ -308,6 +309,24 @@ Gut zu wissen:
   Den Kurzbefehl einfach später von Hand starten – jeder Lauf ersetzt die Werte von heute.
 - Für die Frau: eigener Schlüssel aus ihrem Login, eigener Kurzbefehl auf ihrem iPhone.
 - Auf Android gibt es keinen solchen Kurzbefehl – dort die Werte von Hand eintragen.
+
+## Menge einer Zutat ändern
+
+Die KI listet in den Details einer Mahlzeit die einzelnen Zutaten mit Menge und Kalorien auf. Stimmt
+eine Menge nicht – z. B. hat sie 100 g Kichererbsen erkannt, es waren aber 125 g –, **lange auf die
+Zutat drücken** (am PC: Rechtsklick). Dann die richtige Menge eintragen oder ½ · ¾ · 1¼ · 1½ · 2×
+antippen und *Übernehmen*. Kalorien, Eiweiß, Kohlenhydrate und Fett der Mahlzeit ändern sich um den
+Unterschied, ganz ohne neue KI-Schätzung. *Weglassen* nimmt eine Zutat ganz heraus (z. B. die Soße, die
+gar nicht dabei war); lange drücken und *Wieder dazu* holt sie zurück.
+
+- Geänderte Zutaten stehen grün da, mit der ursprünglichen Schätzung daneben („300 g · statt 250 g“).
+  Die ursprüngliche Menge wieder eintragen ergibt genau die alten Werte.
+- Hast du die Kalorien vorher von Hand korrigiert, bleibt deine Zahl die Grundlage – es kommt nur der
+  Unterschied der Zutat dazu.
+- Neue Schätzungen liefern Nährwerte pro Zutat. Bei älteren Mahlzeiten rechnet die App die Nährwerte
+  anteilig (als hätte die Zutat dieselbe Zusammensetzung wie das ganze Gericht). Zutaten ohne
+  Grammangabe („1 Tasse“) ändert man als Vielfaches („× 1,5“).
+- „Mit KI neu schätzen“ ersetzt alle Zutaten wieder durch eine neue Schätzung.
 
 ## Kürzlich gegessen und Favoriten
 
