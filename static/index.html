@@ -150,6 +150,8 @@
           <button type="button" role="tab" data-pick="fav" aria-selected="false">⭐ Favoriten</button>
         </div>
         <div id="pick-recent">
+          <input type="search" class="quick-search" id="quick-search" placeholder="Alle bisherigen Gerichte durchsuchen …"
+            autocomplete="off" enterkeyhint="search" maxlength="60" aria-label="Gerichte durchsuchen" hidden>
           <div class="quick-list" id="add-quick-list"></div>
           <div class="share-panel quick-portion" id="quick-portion" hidden>
             <span class="share-label"><b id="qp-name"></b> · Portion im Vergleich zu sonst</span>
@@ -257,6 +259,18 @@
           </div>
         </div>
         <p class="hint warn-text" id="barcode-error" hidden></p>
+        <div class="label-offer" id="label-offer" hidden>
+          <p class="hint">Dann die <b>Nährwerttabelle</b> fotografieren: Die KI liest die Werte pro 100 g ab und die
+            App merkt sich das Produkt für diese Nummer – beim nächsten Scan ist es sofort da.</p>
+          <label class="field">
+            <span>Name des Produkts (optional)</span>
+            <input type="text" id="label-name" maxlength="100" autocomplete="off" placeholder="z. B. Proteinriegel Schoko">
+          </label>
+          <label class="btn secondary label-pick">
+            <input type="file" id="label-photo" accept="image/*" capture="environment" hidden>
+            📷 Nährwerttabelle fotografieren
+          </label>
+        </div>
       </div>
 
       <div id="barcode-product" hidden>
@@ -292,7 +306,7 @@
 
       <div class="busy" id="barcode-busy" hidden>
         <div class="spinner"></div>
-        <p>Suche die Packung …</p>
+        <p id="barcode-busy-text">Suche die Packung …</p>
       </div>
     </form>
   </dialog>
@@ -463,7 +477,8 @@
     <div class="block" id="push-block">
       <h3 class="block-title">Mitteilungen</h3>
       <p class="hint">Eine Mitteilung aufs Handy, sobald dein Wochenbericht (montags) oder Monatsbericht (am 1.)
-        fertig ist. Wer die Datensicherung verwaltet, bekommt außerdem eine Warnung, falls sie nachts fehlschlägt.</p>
+        fertig ist – und wenn du beim Zielgewicht eine Etappe schaffst. Wer die Datensicherung verwaltet, bekommt
+        außerdem eine Warnung, falls sie nachts fehlschlägt.</p>
       <p class="hint" id="push-state">…</p>
       <label class="check" id="push-details-row" hidden>
         <input type="checkbox" id="push-details">
@@ -479,7 +494,8 @@
     <div class="block" id="health-connect">
       <h3 class="block-title">Apple Health verbinden</h3>
       <p class="hint">Ein Kurzbefehl auf dem iPhone schickt täglich aktive Energie, Schritte und Gewicht an die App.
-        Dafür braucht er einen persönlichen Schlüssel.</p>
+        Dafür braucht er einen persönlichen Schlüssel. Mit demselben Schlüssel zeigt ein Widget auf dem Homescreen,
+        wie viele kcal heute noch übrig sind (Anleitung in der README).</p>
       <p class="hint" id="token-state"></p>
       <div class="token-box" id="token-box" hidden>
         <p class="hint"><b>Dein Schlüssel</b> – wird nur jetzt angezeigt. Im Kurzbefehl als Header
@@ -489,6 +505,9 @@
         <p class="hint">Adresse für den Kurzbefehl (<code>POST</code>):</p>
         <code class="token" id="token-url"></code>
         <button type="button" class="btn secondary small" id="token-url-copy">Kopieren</button>
+        <p class="hint">Fürs Widget „kcal übrig“ (<code>GET</code>, gleicher Schlüssel):</p>
+        <code class="token" id="token-widget-url"></code>
+        <button type="button" class="btn secondary small" id="token-widget-copy">Kopieren</button>
       </div>
       <div class="stack"><button type="button" class="btn secondary" id="token-new">Schlüssel erstellen</button></div>
     </div>
@@ -509,6 +528,29 @@
       <div class="stack"><button type="submit" class="btn secondary">KI-Einstellung speichern</button></div>
       <div class="ai-costs" id="ai-costs" hidden></div>
     </form>
+
+    <div class="block" id="ai-hints">
+      <h3 class="block-title">Was die KI über euch weiß</h3>
+      <form id="form-dishes" novalidate>
+        <p class="hint">Euer Geschirr als Größenvergleich auf Fotos (für alle Benutzer). Leer lassen, was ihr nicht wisst.</p>
+        <div class="dish-row">
+          <label class="field"><span>Teller Ø (cm)</span>
+            <input type="number" id="dish-plate" min="10" max="40" inputmode="numeric" placeholder="z. B. 27"></label>
+          <label class="field"><span>Schüssel (ml)</span>
+            <input type="number" id="dish-bowl" min="100" max="2000" inputmode="numeric" placeholder="z. B. 500"></label>
+          <label class="field"><span>Glas/Tasse (ml)</span>
+            <input type="number" id="dish-glass" min="50" max="1000" inputmode="numeric" placeholder="z. B. 300"></label>
+        </div>
+        <div class="stack"><button type="submit" class="btn secondary">Geschirr speichern</button></div>
+      </form>
+      <p class="hint learned-title"><b>Aus deinen Korrekturen gelernt</b></p>
+      <ul class="learned-list" id="learned-list"></ul>
+      <p class="hint" id="learned-empty">Noch nichts. Änderst du dieselbe Zutat mindestens zweimal (z. B. Haferflocken
+        immer 70 statt 50 g), bekommt die KI das bei künftigen Schätzungen als Hinweis mit.</p>
+      <div class="stack" id="learned-forget-row" hidden>
+        <button type="button" class="btn ghost small" id="learned-forget">Gelerntes vergessen</button>
+      </div>
+    </div>
 
     <div class="block" id="backup-block" hidden>
       <h3 class="block-title">Datensicherung</h3>

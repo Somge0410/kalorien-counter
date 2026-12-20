@@ -97,6 +97,61 @@ def _base(item: dict) -> dict:
     return base
 
 
+def name_key(name: str) -> str:
+    """Vereinheitlichter Name zum Wiedererkennen: „Kichererbsen, gekocht (Dose)“ → „kichererbsen“."""
+    text = re.sub(r"\([^)]*\)", " ", str(name or "")).split(",")[0]
+    return " ".join(text.casefold().split())[:80]
+
+
+def add(meal, items: list[dict], new_items: list[dict]) -> dict:
+    """Nachträglich ergänzte Zutaten anhängen. Gibt die neuen Werte der Mahlzeit zurück, items wird geändert."""
+    _materialize(items, meal)
+    result = {"kcal": meal["kcal"] or 0, **{key: meal[key] for key in MACROS}}
+    for item in new_items:
+        base = {"amount": item["amount"], "unit": item["unit"], "portion": item["portion"], "kcal": item["kcal"]}
+        for key in MACROS:
+            if key in item:
+                base[key] = item[key]
+                if result[key] is not None:
+                    result[key] = round(result[key] + item[key], 1)
+        result["kcal"] += item["kcal"]
+        items.append({**item, "base": base, "added": True, "changed": False})
+    return result
+
+
+def remove(meal, items: list[dict], index: int) -> dict:
+    """Eine ergänzte Zutat wieder entfernen. Gibt die neuen Werte der Mahlzeit zurück, items wird geändert."""
+    item = items[index]
+    if not item.get("added"):
+        raise ValueError("Nur ergänzte Zutaten lassen sich entfernen – andere bitte „weglassen“.")
+    result = {"kcal": max(0, (meal["kcal"] or 0) - (item.get("kcal") or 0))}
+    for key in MACROS:
+        result[key] = meal[key]
+        if meal[key] is not None and item.get(key) is not None:
+            result[key] = max(0.0, round(meal[key] - item[key], 1))
+    items.pop(index)
+    return result
+
+
+def corrections(items: list[dict]) -> list[dict]:
+    """Was der Nutzer an den Zutaten geändert hat – zum Lernen für künftige Schätzungen."""
+    out = []
+    for item in items:
+        base = item.get("base")
+        if not isinstance(base, dict) or not (item.get("changed") or item.get("added")):
+            continue
+        amount = item.get("factor", 1.0) if base.get("unit") == "x" else item.get("amount", 0)
+        out.append(
+            {
+                "name": item.get("name") or "",
+                "unit": base.get("unit") or "g",
+                "base_amount": 0 if item.get("added") else base.get("amount") or 0,
+                "amount": amount or 0,
+            }
+        )
+    return out
+
+
 def view(item: dict) -> dict:
     """Bestandteil für die Anzeige: dazu aktuelle Menge, Einheit und Ausgangswerte zum Ändern."""
     base = _base(item)
@@ -113,6 +168,7 @@ def view(item: dict) -> dict:
         "base_kcal": base["kcal"],
         "base_portion": base["portion"],
         "changed": bool(item.get("changed")),
+        "added": bool(item.get("added")),
         "removed": amount == 0,
     }
 

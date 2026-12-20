@@ -35,6 +35,21 @@ def _to_rgb(img: Image.Image) -> Image.Image:
     return img.convert("RGB")
 
 
+def to_jpeg(data: bytes) -> bytes:
+    """Bild für die KI aufbereiten, ohne es zu speichern (gedreht, verkleinert, ohne Metadaten)."""
+    try:
+        img = _to_rgb(ImageOps.exif_transpose(Image.open(io.BytesIO(data))))
+    except Exception as exc:  # Pillow wirft je nach Format verschiedene Fehler
+        raise ImageError("Das Bild konnte nicht gelesen werden. Bitte als JPG oder PNG hochladen.") from exc
+    width, height = img.size
+    scale = min(1.0, MAX_EDGE / max(width, height), math.sqrt(MAX_PIXELS / (width * height)))
+    if scale < 1.0:
+        img = img.resize((max(1, int(width * scale)), max(1, int(height * scale))), Image.Resampling.LANCZOS)
+    out = io.BytesIO()
+    img.save(out, "JPEG", quality=90)
+    return out.getvalue()
+
+
 def save_upload(data: bytes) -> str:
     """Speichert Bild + Vorschaubild und gibt den Dateinamen zurück."""
     try:

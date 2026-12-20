@@ -151,7 +151,9 @@ async function api(path, { method = "GET", json, form } = {}) {
   if (!res.ok) {
     let message = data && data.detail;
     if (Array.isArray(message)) message = "Ungültige Eingabe.";
-    throw new Error(message || `Fehler ${res.status}`);
+    const error = new Error(message || `Fehler ${res.status}`);
+    error.status = res.status;
+    throw error;
   }
   return data;
 }
@@ -504,14 +506,51 @@ async function loadQuick() {
     items = [];
   }
   if (requestId !== state.quickRequest) return;
-  state.quickItems = new Map(items.map((item) => [item.id, item]));
   state.quickCount = items.length;
-  hideQuickPortion();
-  $("#add-quick-hint").textContent = items.length
-    ? "Antippen trägt das Gericht sofort noch einmal ein – ohne KI. Lange drücken: andere Portion. " +
-      "Die Zahl sagt, wie oft du es in 90 Tagen hattest."
-    : "Hier erscheint, was du zuletzt gegessen hast – zum schnellen Nochmal-Eintragen.";
+  $("#quick-search").value = "";
+  $("#quick-search").hidden = !items.length;
+  renderQuickList(items, false);
   if (!items.length && state.pickTab === "recent" && state.recipes && state.recipes.length) showPick("fav");
+}
+
+/* Alle bisherigen Gerichte durchsuchen – Treffer wie bei „Kürzlich“: antippen, lange drücken */
+function onQuickSearch() {
+  clearTimeout(state.quickSearchTimer);
+  const query = $("#quick-search").value.trim();
+  if (query.length < 2) {
+    if (state.quickSearching) {
+      state.quickSearching = false;
+      loadQuick();
+    }
+    return;
+  }
+  state.quickSearchTimer = setTimeout(async () => {
+    const requestId = ++state.quickRequest;
+    let items = [];
+    try {
+      items = await api(`/api/meals/search?q=${encodeURIComponent(query)}`);
+    } catch (err) {
+      toast(err.message, true);
+      return;
+    }
+    if (requestId !== state.quickRequest) return;
+    state.quickSearching = true;
+    renderQuickList(items, true);
+  }, 250);
+}
+
+function renderQuickList(items, searching) {
+  state.quickItems = new Map(items.map((item) => [item.id, item]));
+  hideQuickPortion();
+  $("#add-quick-hint").textContent = searching
+    ? items.length
+      ? "Antippen trägt das Gericht sofort noch einmal ein – ohne KI. Lange drücken: andere Portion. " +
+        "Die Zahl sagt, wie oft du es bisher hattest."
+      : "Nichts gefunden. Es zählen alle bisherigen Mahlzeiten mit Namen."
+    : items.length
+      ? "Antippen trägt das Gericht sofort noch einmal ein – ohne KI. Lange drücken: andere Portion. " +
+        "Die Zahl sagt, wie oft du es in 90 Tagen hattest."
+      : "Hier erscheint, was du zuletzt gegessen hast – zum schnellen Nochmal-Eintragen.";
   $("#add-quick-list").innerHTML = items
     .map((item) => {
       const thumb = item.thumb_url
@@ -703,7 +742,9 @@ function openBarcodeDialog(mode) {
   state.barcodeFor = mode === "ingredient" ? "ingredient" : "meal";
   $("#barcode-submit").textContent = state.barcodeFor === "ingredient" ? "Als Zutat übernehmen" : "Eintragen";
   state.product = null;
+  state.labelCode = null;
   $("#form-barcode").reset();
+  $("#label-offer").hidden = true;
   $("#barcode-find").hidden = false;
   $("#barcode-product").hidden = true;
   $("#barcode-submit").disabled = true;
@@ -734,18 +775,56 @@ async function onBarcodeSearch() {
     showBarcodeError("Bitte die 8 oder 13 Ziffern unter dem Strichcode eingeben.");
     return;
   }
-  await findProduct(async () => ({ code, product: await api(`/api/products/${code}`) }));
+  await findProduct(async () => {
+    try {
+      return { code, product: await api(`/api/products/${code}`) };
+    } catch (err) {
+      if (err.status === 404) return { code, product: null, error: err.message, missing: true };
+      throw err;
+    }
+  });
 }
 
 async function findProduct(request) {
   const dialog = $("#dlg-barcode");
   showBarcodeError("");
+  $("#label-offer").hidden = true;
+  $("#barcode-busy-text").textContent = "Suche die Packung …";
   setBusy(dialog, $("#barcode-busy"), true);
   try {
     const result = await request();
     $("#barcode-code").value = result.code;
     if (result.product) showProduct(result.product);
     else showBarcodeError(`Nummer ${result.code}: ${result.error}`);
+    state.labelCode = result.missing ? result.code : null;
+    $("#label-offer").hidden = !result.missing;
+  } catch (err) {
+    showBarcodeError(err.message);
+  } finally {
+    setBusy(dialog, $("#barcode-busy"), false);
+  }
+}
+
+/* Unbekannter Barcode: Nährwerttabelle abfotografieren, die KI liest sie ab */
+async function onLabelPhoto(event) {
+  const file = event.target.files && event.target.files[0];
+  event.target.value = "";
+  const code = state.labelCode;
+  if (!file || !code) return;
+  const dialog = $("#dlg-barcode");
+  showBarcodeError("");
+  $("#barcode-busy-text").textContent = "Die KI liest die Nährwerttabelle …";
+  setBusy(dialog, $("#barcode-busy"), true);
+  try {
+    const blob = await shrinkImage(file, 2000, 0.9);
+    const form = new FormData();
+    form.append("photo", blob, "naehrwerte.jpg");
+    form.append("name", $("#label-name").value.trim());
+    const result = await api(`/api/products/${code}/label`, { method: "POST", form });
+    $("#label-offer").hidden = true;
+    state.labelCode = null;
+    showProduct(result.product);
+    toast("Produkt gespeichert – beim nächsten Scan ist es sofort da");
   } catch (err) {
     showBarcodeError(err.message);
   } finally {
@@ -773,7 +852,8 @@ function showProduct(p) {
   $("#barcode-find").hidden = true;
   $("#barcode-product").hidden = false;
   $("#product-name").textContent = p.name;
-  $("#product-meta").textContent = [p.brand, p.quantity, `${fmt(p.kcal_100)} kcal pro 100 ${p.unit}`]
+  const source = p.source === "foto" ? "eigene Werte von der Nährwerttabelle" : null;
+  $("#product-meta").textContent = [p.brand, p.quantity, `${fmt(p.kcal_100)} kcal pro 100 ${p.unit}`, source]
     .filter(Boolean)
     .join(" · ");
   $("#product-unit").textContent = p.unit;
@@ -1462,7 +1542,11 @@ function renderMealDetail(meal) {
               (item, index) => `
             <tr class="item-row${item.changed ? " changed" : ""}${item.removed ? " removed" : ""}" data-index="${index}">
               <td><span class="item-name">${esc(item.name)}</span><span class="portion">${esc(item.portion)}${
-                item.changed && !item.removed ? ` <small>· statt ${esc(item.base_portion)}</small>` : ""
+                item.added
+                  ? " <small>· ergänzt</small>"
+                  : item.changed && !item.removed
+                    ? ` <small>· statt ${esc(item.base_portion)}</small>`
+                    : ""
               }</span></td>
               <td>${item.removed ? "–" : `${fmt(item.kcal)} kcal`}</td>
             </tr>`,
@@ -1471,6 +1555,12 @@ function renderMealDetail(meal) {
         </tbody></table>
         <div class="item-edit" id="item-edit" hidden></div>
         ${localStorage.getItem("itemEditUsed") ? "" : '<p class="items-hint">Lange auf eine Zutat drücken, um ihre Menge zu ändern.</p>'}`;
+    }
+    if (meal.is_food !== false) {
+      body += `
+        <div class="item-add" id="item-add">
+          <button type="button" class="link-btn" data-action="item-add">＋ Zutat ergänzen</button>
+        </div>`;
     }
     if (meal.notes) body += `<div class="note"><p>💡 ${esc(meal.notes)}</p></div>`;
     if (meal.model_label) {
@@ -1674,6 +1764,10 @@ function bindItemLongPress() {
       event.preventDefault();
       box.querySelector('[data-ie="ok"]').click();
     }
+    if (event.target.id === "item-add-text" && event.key === "Enter") {
+      event.preventDefault();
+      addMealItem();
+    }
   });
 }
 
@@ -1687,7 +1781,7 @@ function showItemEditor(index) {
   const unitless = item.unit === "x";
   const estimated = unitless ? item.base_portion : `${decimal(item.base_amount)} ${item.unit}`;
   panel.innerHTML = `
-    <div class="ie-head"><b>${esc(item.name)}</b><span>geschätzt: ${esc(estimated)}</span></div>
+    <div class="ie-head"><b>${esc(item.name)}</b><span>${item.added ? "ergänzt" : "geschätzt"}: ${esc(estimated)}</span></div>
     <div class="ie-input">
       <input type="number" id="ie-amount" min="0" step="any" inputmode="decimal"
         value="${item.removed ? item.base_amount : item.amount}" aria-label="Menge">
@@ -1698,7 +1792,13 @@ function showItemEditor(index) {
       ([factor, label]) => `<button type="button" data-ie-factor="${factor}">${label}</button>`,
     ).join("")}</div>
     <div class="ie-actions">
-      ${item.removed ? "<span></span>" : '<button type="button" class="btn ghost small" data-ie="remove">Weglassen</button>'}
+      ${
+        item.added
+          ? '<button type="button" class="btn ghost small" data-ie="delete">Entfernen</button>'
+          : item.removed
+            ? "<span></span>"
+            : '<button type="button" class="btn ghost small" data-ie="remove">Weglassen</button>'
+      }
       <span class="ie-right">
         <button type="button" class="btn secondary small" data-ie="cancel">Abbrechen</button>
         <button type="button" class="btn primary small" data-ie="ok">${item.removed ? "Wieder dazu" : "Übernehmen"}</button>
@@ -1768,6 +1868,101 @@ async function saveItemAmount(amount, undo = false) {
   }
 }
 
+/* Vergessene Zutat ergänzen: die KI schlägt nur diese eine Zutat nach */
+function showItemAdd() {
+  hideItemEditor();
+  const box = $("#item-add");
+  if (!box) return;
+  box.innerHTML = `
+    <div class="item-add-form">
+      <input type="text" id="item-add-text" maxlength="200" autocomplete="off" enterkeyhint="done"
+        placeholder="z. B. 1 EL Olivenöl" aria-label="Zutat mit Menge">
+      <div class="ie-actions">
+        <span class="hint">Mit Menge – die KI schlägt nur diese Zutat nach.</span>
+        <span class="ie-right">
+          <button type="button" class="btn secondary small" data-action="item-add-cancel">Abbrechen</button>
+          <button type="button" class="btn primary small" data-action="item-add-ok">Hinzufügen</button>
+        </span>
+      </div>
+    </div>`;
+  $("#item-add-text").focus();
+  box.scrollIntoView({ block: "nearest", behavior: "smooth" });
+}
+
+function hideItemAdd() {
+  const box = $("#item-add");
+  if (box) box.innerHTML = '<button type="button" class="link-btn" data-action="item-add">＋ Zutat ergänzen</button>';
+}
+
+async function addMealItem() {
+  const meal = state.currentMeal;
+  const input = $("#item-add-text");
+  const text = input ? input.value.trim() : "";
+  if (!meal || !input) return;
+  if (!text) return toast("Bitte die Zutat mit Menge eintippen", true);
+  const button = $('#item-add [data-action="item-add-ok"]');
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "Schlage nach …";
+  input.disabled = true;
+  try {
+    const updated = await api(`/api/meals/${meal.id}/items`, { method: "POST", json: { text } });
+    const added = updated.items.slice(meal.items.length);
+    if ($("#dlg-meal").open && state.currentMeal && state.currentMeal.id === updated.id) {
+      state.currentMeal = updated;
+      renderMealDetail(updated);
+    }
+    loadDay();
+    const names = added.map((item) => `${item.name} (${item.portion})`).join(", ");
+    const diff = updated.kcal - meal.kcal;
+    const first = meal.items.length;
+    toast(`${names || "Zutat"} ergänzt · +${fmt(diff)} kcal`, false, {
+      label: "Rückgängig",
+      run: async () => {
+        try {
+          let current = updated;
+          for (let i = added.length - 1; i >= 0; i--) {
+            current = await api(`/api/meals/${updated.id}/items/${first + i}`, { method: "DELETE" });
+          }
+          if ($("#dlg-meal").open && state.currentMeal && state.currentMeal.id === current.id) {
+            state.currentMeal = current;
+            renderMealDetail(current);
+          }
+          loadDay();
+          toast("Rückgängig gemacht");
+        } catch (err) {
+          toast(err.message, true);
+        }
+      },
+    });
+  } catch (err) {
+    toast(err.message, true);
+    if ($("#item-add-text")) {
+      input.disabled = false;
+      button.disabled = false;
+      button.textContent = "Hinzufügen";
+    }
+  }
+}
+
+async function deleteAddedItem() {
+  const edit = state.itemEdit;
+  const meal = state.currentMeal;
+  if (!edit || !meal || meal.id !== edit.mealId) return;
+  try {
+    const updated = await api(`/api/meals/${meal.id}/items/${edit.index}`, { method: "DELETE" });
+    state.itemEdit = null;
+    if ($("#dlg-meal").open && state.currentMeal && state.currentMeal.id === updated.id) {
+      state.currentMeal = updated;
+      renderMealDetail(updated);
+    }
+    loadDay();
+    toast(`${edit.item.name} entfernt · −${fmt(meal.kcal - updated.kcal)} kcal`);
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
 async function reanalyze(meal, description) {
   const dialog = $("#dlg-meal");
   setBusy(dialog, $("#meal-busy"), true);
@@ -1796,6 +1991,7 @@ async function onMealDetailClick(event) {
   const ie = event.target.closest("[data-ie]")?.dataset.ie;
   if (ie === "cancel") return hideItemEditor();
   if (ie === "remove") return saveItemAmount(0);
+  if (ie === "delete") return deleteAddedItem();
   if (ie === "ok") {
     const amount = Number(String($("#ie-amount").value).replace(",", "."));
     if ($("#ie-amount").value === "" || !(amount >= 0)) return toast("Bitte eine Menge eingeben", true);
@@ -1803,6 +1999,9 @@ async function onMealDetailClick(event) {
   }
   const action = event.target.closest("[data-action]")?.dataset.action;
   if (!meal || !action) return;
+  if (action === "item-add") return showItemAdd();
+  if (action === "item-add-cancel") return hideItemAdd();
+  if (action === "item-add-ok") return addMealItem();
   if (action === "retry") {
     await reanalyze(meal);
   } else if (action === "save-recipe") {
@@ -2760,6 +2959,10 @@ function openFromUrl(url) {
   else if (params.has("sicherung")) {
     openSettings();
     setTimeout(() => $("#backup-block").scrollIntoView({ block: "start" }), 300);
+  } else if (params.has("gewicht")) {
+    showView("history");
+    loadHistory();
+    setTimeout(() => $("#weight-target").closest(".card").scrollIntoView({ block: "start", behavior: "smooth" }), 400);
   }
 }
 
@@ -2853,7 +3056,43 @@ function updateModelHint() {
 
 async function loadAISettings() {
   renderAISettings(await api("/api/ai-settings"));
+  renderAIHints(await api("/api/ai-hints"));
   renderAICosts(await api("/api/ai-costs"));
+}
+
+function renderAIHints(data) {
+  $("#dish-plate").value = data.dishes.dish_plate_cm || "";
+  $("#dish-bowl").value = data.dishes.dish_bowl_ml || "";
+  $("#dish-glass").value = data.dishes.dish_glass_ml || "";
+  $("#learned-list").innerHTML = data.learned.map((line) => `<li>${esc(line)}</li>`).join("");
+  $("#learned-list").hidden = !data.learned.length;
+  $("#learned-empty").hidden = !!data.learned.length;
+  $("#learned-forget-row").hidden = !data.learned.length;
+}
+
+async function onDishesSubmit(event) {
+  event.preventDefault();
+  const value = (id) => ($(id).value === "" ? null : Math.round(Number($(id).value)));
+  try {
+    const data = await api("/api/ai-hints/dishes", {
+      method: "PUT",
+      json: { dish_plate_cm: value("#dish-plate"), dish_bowl_ml: value("#dish-bowl"), dish_glass_ml: value("#dish-glass") },
+    });
+    renderAIHints(data);
+    toast("Geschirr gespeichert");
+  } catch (err) {
+    toast(err.message, true);
+  }
+}
+
+async function onForgetLearned() {
+  if (!confirm("Alles vergessen, was die KI aus deinen Korrekturen gelernt hat? Deine Einträge bleiben, wie sie sind.")) return;
+  try {
+    renderAIHints(await api("/api/ai-hints/learned", { method: "DELETE" }));
+    toast("Vergessen");
+  } catch (err) {
+    toast(err.message, true);
+  }
 }
 
 /* Ungefähre KI-Kosten (Listenpreis) für diesen und den letzten Monat */
@@ -3076,6 +3315,7 @@ async function onNewToken() {
     renderTokenState();
     $("#token-value").textContent = `Bearer ${token}`;
     $("#token-url").textContent = `${location.origin}/api/health/import`;
+    $("#token-widget-url").textContent = `${location.origin}/api/widget`;
     $("#token-box").hidden = false;
   } catch (err) {
     toast(err.message, true);
@@ -3266,6 +3506,7 @@ function bindEvents() {
   $("#fab").addEventListener("click", openAddDialog);
   $("#add-photo").addEventListener("change", onPhotoChosen);
   $("#add-quick-list").addEventListener("click", onQuickClick);
+  $("#quick-search").addEventListener("input", onQuickSearch);
   bindQuickLongPress();
   bindItemLongPress();
   $("#qp-ok").addEventListener("click", onQuickPortionOk);
@@ -3307,6 +3548,7 @@ function bindEvents() {
   $("#form-recipe-edit").addEventListener("submit", onReditSave);
   $("#add-share-user").addEventListener("change", updateShare);
   $("#barcode-photo").addEventListener("change", onBarcodePhoto);
+  $("#label-photo").addEventListener("change", onLabelPhoto);
   $("#barcode-search").addEventListener("click", onBarcodeSearch);
   $("#barcode-code").addEventListener("keydown", (event) => {
     if (event.key === "Enter") {
@@ -3335,6 +3577,9 @@ function bindEvents() {
   $("#token-new").addEventListener("click", onNewToken);
   $("#token-copy").addEventListener("click", () => copyText($("#token-value")));
   $("#token-url-copy").addEventListener("click", () => copyText($("#token-url")));
+  $("#token-widget-copy").addEventListener("click", () => copyText($("#token-widget-url")));
+  $("#form-dishes").addEventListener("submit", onDishesSubmit);
+  $("#learned-forget").addEventListener("click", onForgetLearned);
   $("#ai-model").addEventListener("change", updateModelHint);
   $("#btn-logout").addEventListener("click", logout);
   $("#push-on").addEventListener("click", onPushOn);
@@ -3388,7 +3633,7 @@ async function init() {
   loadHousehold();
   registerServiceWorker();
   const params = new URLSearchParams(location.search);
-  if (["woche", "monat", "tag", "sicherung"].some((p) => params.has(p))) {
+  if (["woche", "monat", "tag", "sicherung", "gewicht"].some((p) => params.has(p))) {
     openFromUrl(location.href);
     history.replaceState(null, "", "/");
   } else if (state.me.unread_month) {

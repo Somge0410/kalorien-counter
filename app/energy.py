@@ -185,6 +185,53 @@ def target_forecast(conn: sqlite3.Connection, user: sqlite3.Row, today: date | N
     return result
 
 
+MILESTONE_STEP_KG = 2  # alle 2 kg eine Mitteilung
+MILESTONE_HALF_MIN_KG = 3  # „Halbzeit“ erst bei Zielen ab 3 kg Abstand
+
+
+def _kg(value: float) -> str:
+    return f"{round(value, 1):g}".replace(".", ",")
+
+
+def milestone_due(start: float | None, target: float, current: float | None, notified: list[str]) -> tuple[list[str], dict | None]:
+    """Welche Etappen zum Zielgewicht erreicht sind (gerechnet mit dem Ø der letzten Woche, damit ein einzelnes
+    Wiegen nichts auslöst). Gibt alle erreichten Schlüssel zurück und die Etappe, die gemeldet werden soll – die
+    höchste noch nicht gemeldete; mehrere neue auf einmal werden zu einer Mitteilung."""
+    if start is None or current is None or abs(start - target) < 0.5:
+        return [], None
+    total = abs(start - target)
+    losing = target < start
+    done = (start - current) if losing else (current - start)  # Fortschritt in kg, negativ = andere Richtung
+    reached: list[tuple[str, float, dict]] = []  # (Schlüssel, Rang, Meldung)
+    step = MILESTONE_STEP_KG
+    while step < total - 0.5 and step <= done:
+        reached.append((f"kg{step}", step, {"kind": "kg", "kg": step}))
+        step += MILESTONE_STEP_KG
+    if total >= MILESTONE_HALF_MIN_KG and done >= total / 2:
+        reached.append(("half", total / 2, {"kind": "half"}))
+    if done >= total:
+        reached.append(("goal", total + 1, {"kind": "goal"}))
+    keys = [key for key, _rank, _info in reached]
+    new = [(rank, info) for key, rank, info in reached if key not in notified]
+    if not new:
+        return keys, None
+    info = dict(max(new, key=lambda n: n[0])[1])
+    info.update({"losing": losing, "done_kg": round(done, 1), "left_kg": round(max(0.0, total - done), 1),
+                 "target_kg": target})
+    return keys, info
+
+
+def milestone_text(info: dict) -> tuple[str, str]:
+    """Überschrift und Text der Mitteilung."""
+    verb = "abgenommen" if info["losing"] else "zugenommen"
+    left = f"Noch {_kg(info['left_kg'])} kg bis {_kg(info['target_kg'])} kg."
+    if info["kind"] == "goal":
+        return "🎉 Zielgewicht erreicht!", f"Im Schnitt der letzten Woche bist du bei {_kg(info['target_kg'])} kg angekommen."
+    if info["kind"] == "half":
+        return "💪 Halbzeit beim Zielgewicht", f"Schon {_kg(info['done_kg'])} kg {verb} – die Hälfte ist geschafft. {left}"
+    return f"👏 {_kg(info['kg'])} kg geschafft", f"Seit du dein Ziel gesetzt hast, hast du {_kg(info['done_kg'])} kg {verb}. {left}"
+
+
 def weight_trend(conn: sqlite3.Connection, user: sqlite3.Row, days: int = 90, today: date | None = None) -> dict:
     """Gewogenes Gewicht neben dem Gewicht, das sich aus der Kalorienbilanz ergäbe.
 

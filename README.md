@@ -8,10 +8,14 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 🔢 Schätzung mit Kalorien, Spanne, Eiweiß/Kohlenhydraten/Fett, Ballaststoffen und Zucker und den
   einzelnen Bestandteilen
 - ✏️ Werte korrigieren oder mit einem Hinweis neu schätzen lassen; die Menge einzelner Zutaten
-  ändern („125 g statt 100 g Kichererbsen“) – Kalorien und Nährwerte rechnen sich mit
+  ändern („125 g statt 100 g Kichererbsen“) oder eine vergessene ergänzen („1 EL Olivenöl“) –
+  Kalorien und Nährwerte rechnen sich mit
+- 🧠 Die KI lernt mit: Was du immer wieder gleich korrigierst, bekommt sie bei künftigen Schätzungen
+  als Hinweis – ebenso die Größe eures Geschirrs
 - 🔁 Kürzlich Gegessenes mit einem Tipp nochmal eintragen – ohne Foto und ohne KI-Kosten, auf Wunsch
-  mit anderer Portion, mit „Rückgängig“
-- ▥ Verpacktes per Barcode: genaue Nährwerte von Open Food Facts, ohne KI-Kosten
+  mit anderer Portion, mit „Rückgängig“; alle bisherigen Gerichte lassen sich durchsuchen („Lasagne“)
+- ▥ Verpacktes per Barcode: genaue Nährwerte von Open Food Facts, ohne KI-Kosten; kennt Open Food
+  Facts das Produkt nicht, die Nährwerttabelle fotografieren – die App merkt es sich
 - ⭐ Favoriten: eigene Gerichte aus Zutaten speichern, beim Eintragen die Mengen mit +/−
   anpassen – die App rechnet selbst, ohne KI-Kosten
 - 🍽️ Gemeinsam gegessen: einmal eintragen (Foto oder Barcode), bei beiden speichern – jeder mit
@@ -21,7 +25,9 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
 - 📅 Tagesansicht mit Kalorienziel, Verlauf der letzten 30 Tage, CSV-Export für Excel
 - ⚖️ Gewichtsverlauf: gewogenes Gewicht neben dem, was die Kalorienbilanz erwarten lässt; dazu
   Körperfett und Magermasse von der Waage mit 7-Tage-Durchschnitt
-- 🎯 Zielgewicht mit Prognose: wann du es erreichst – so wie du gerade isst und mit deinem Kalorienziel
+- 🎯 Zielgewicht mit Prognose: wann du es erreichst – so wie du gerade isst und mit deinem
+  Kalorienziel; Mitteilung bei jeder Etappe (alle 2 kg, Halbzeit, Ziel erreicht)
+- 📱 Widget für den iPhone-Homescreen: wie viele kcal heute noch übrig sind
 - 🗓️ Essen für jeden Tag eintragen – auch nachträglich oder im Voraus (geplante Mahlzeiten)
 - 🔥 Kalorienverbrauch und -bilanz pro Tag, Aktivität aus Apple Health per Kurzbefehl (oder von Hand)
 - 📊 Wöchentlicher KI-Bericht: Wie gesund war die Woche, was reduzieren, was fehlte – plus
@@ -31,7 +37,8 @@ Private Web-App für den Raspberry Pi: Essen fotografieren, optional kurz beschr
   und was bedeutet das für die Gesundheit – im Guten wie im Schlechten
 - 💾 Automatische Datensicherung jede Nacht, dazu Download als ZIP
 - 🔔 Mitteilung aufs Handy, sobald ein Wochen- oder Monatsbericht fertig ist, wenn jemand etwas für
-  dich mit eingetragen hat – und eine Warnung, falls die nächtliche Sicherung fehlschlägt
+  dich mit eingetragen hat, bei Etappen zum Zielgewicht – und eine Warnung, falls die nächtliche
+  Sicherung fehlschlägt
 - 💶 Ungefähre KI-Kosten pro Monat und pro Mahlzeit
 - 📱 Läuft im Handy-Browser und lässt sich wie eine App auf den Homescreen legen
 
@@ -205,6 +212,12 @@ weniger verbraucht, wird es zum Ende hin langsamer. Isst man immer gleich viel, 
 irgendwann ein; reicht das nicht bis zum Ziel, steht dort „pendelt sich bei … kg ein“. Das Datum ist
 bewusst grob („Anfang März“). Ziel ändern oder löschen: auf „🎯 Ziel“ tippen bzw. das Feld leeren.
 
+**Etappen:** Mit eingeschalteten [Mitteilungen](#mitteilung-aufs-handy) gibt es eine Mitteilung, sobald
+du eine Etappe schaffst: alle 2 kg („👏 2 kg geschafft“), bei der Hälfte (bei Zielen ab 3 kg) und am
+Ziel. Gerechnet wird mit dem Durchschnitt der letzten 7 Tage, damit nicht ein einzelnes gutes Wiegen
+eine Mitteilung auslöst; jede Etappe kommt nur einmal, auch wenn das Gewicht danach wieder schwankt.
+Ein neues Zielgewicht fängt wieder von vorn an.
+
 **Körperfett und Magermasse:** Misst deine Waage auch das (per Strom, „Bioimpedanz“), zeigt der
 Verlauf darunter beides: oben der aktuelle Wert (Durchschnitt der letzten 7 Tage) mit der Veränderung
 (grün = günstig), darunter die einzelnen Messungen (Punkte) und der 7-Tage-Durchschnitt (Linie).
@@ -310,6 +323,58 @@ Gut zu wissen:
 - Für die Frau: eigener Schlüssel aus ihrem Login, eigener Kurzbefehl auf ihrem iPhone.
 - Auf Android gibt es keinen solchen Kurzbefehl – dort die Werte von Hand eintragen.
 
+### Widget „kcal übrig“ (iPhone)
+
+Mit demselben Schlüssel wie beim Health-Kurzbefehl verrät die App, wie viel heute noch übrig ist –
+ohne die App zu öffnen. Die Adresse ist dieselbe wie beim Health-Kurzbefehl, nur mit `/api/widget`
+am Ende, z. B. `https://pi5.tailXXXX.ts.net/api/widget`, Methode **GET**, Header `Authorization` mit
+dem `Bearer kal_…` aus dem Health-Kurzbefehl (dort in der Aktion *Inhalte von URL abrufen* kopieren).
+Die Antwort enthält u. a. `text` („Noch 850 kcal“ bzw. „120 kcal über dem Ziel“), `detail`
+(„1.500 von 2.350 kcal gegessen“), `remaining`, `eaten`, `goal` und `protein_g`.
+
+**Einfach: Kurzbefehl auf dem Homescreen.** Neuer Kurzbefehl „kcal übrig“ mit drei Aktionen:
+**Inhalte von URL abrufen** (Adresse und Header wie oben, Methode GET) → **Wörterbuchwert abrufen**
+(*Get Dictionary Value*) für `text` → **Mitteilung anzeigen**. Dann über *Teilen → Zum Home-Bildschirm*
+ablegen oder in das Kurzbefehle-Widget ziehen: Antippen zeigt die Zahl als Mitteilung.
+
+**Immer sichtbar: Widget mit Scriptable.** Die kostenlose App
+[Scriptable](https://scriptable.app) zeigt eigene Widgets. Dort ein neues Skript anlegen, Adresse und
+Schlüssel oben eintragen:
+
+```js
+const ADDRESS = "https://pi5.tailXXXX.ts.net/api/widget";
+const KEY = "Bearer kal_…";
+
+const req = new Request(ADDRESS);
+req.headers = { Authorization: KEY };
+const w = new ListWidget();
+try {
+  const d = await req.loadJSON();
+  if (d.remaining === undefined) throw new Error(d.detail);
+  const big = w.addText(d.over ? `+${-d.remaining}` : `${d.remaining}`);
+  big.font = Font.boldSystemFont(34);
+  big.textColor = d.over ? Color.orange() : Color.green();
+  w.addText(d.over ? "kcal über dem Ziel" : "kcal übrig").font = Font.systemFont(13);
+  w.addSpacer(6);
+  const small = w.addText(d.detail);
+  small.font = Font.systemFont(11);
+  small.textColor = Color.gray();
+} catch (e) {
+  w.addText(e.message || "Pi nicht erreichbar").font = Font.systemFont(12);
+}
+w.url = ADDRESS.replace("/api/widget", "/");
+w.refreshAfterDate = new Date(Date.now() + 15 * 60 * 1000);
+if (!config.runsInWidget) await w.presentSmall(); // Vorschau beim Ausführen in Scriptable
+Script.setWidget(w);
+Script.complete();
+```
+
+Dann auf dem Homescreen ein *Scriptable*-Widget (klein) hinzufügen, gedrückt halten → *Widget
+bearbeiten* → das Skript wählen. iOS aktualisiert Widgets etwa alle 15–30 Minuten von selbst; Antippen
+öffnet die App. Wie beim Health-Kurzbefehl muss **Tailscale auf dem iPhone verbunden** sein – sonst
+steht dort eine Fehlermeldung (z. B. dass keine Verbindung möglich ist). Der Schlüssel liegt dann im Skript auf dem iPhone; wer ihn
+neu erstellt, muss ihn in beiden Kurzbefehlen und im Skript ersetzen.
+
 ## Menge einer Zutat ändern
 
 Die KI listet in den Details einer Mahlzeit die einzelnen Zutaten mit Menge und Kalorien auf. Stimmt
@@ -328,6 +393,22 @@ gar nicht dabei war); lange drücken und *Wieder dazu* holt sie zurück.
   Grammangabe („1 Tasse“) ändert man als Vielfaches („× 1,5“).
 - „Mit KI neu schätzen“ ersetzt alle Zutaten wieder durch eine neue Schätzung.
 
+**Zutat ergänzen:** Hat die KI etwas übersehen (das Öl in der Pfanne, die Soße unter dem Fleisch), unter
+den Zutaten auf **＋ Zutat ergänzen** tippen und mit Menge eintippen, z. B. „1 EL Olivenöl“ oder
+„30 g Feta“. Die KI schlägt nur diese eine Zutat nach (mit geringer Gründlichkeit, etwa 0,1–0,5 Cent),
+Kalorien und Nährwerte kommen zur Mahlzeit dazu. Danach steht unten kurz *Rückgängig*; später entfernt
+man eine ergänzte Zutat mit langem Drücken → *Entfernen*.
+
+**Die KI lernt mit:** Jede geänderte, weggelassene oder ergänzte Zutat merkt sich die App. Kommt dieselbe
+Korrektur mindestens zweimal vor (im letzten halben Jahr), bekommt die KI sie bei deinen künftigen
+Schätzungen als Hinweis mit – z. B. „Haferflocken: tatsächlich meist 70 g, geschätzt 50 g“, „Parmesan
+meist weggelassen“ oder „Olivenöl meist ergänzt (10 g)“. Sie nutzt das nur, wenn die Zutat in der
+Mahlzeit vorkommt; was auf dem Foto klar zu sehen ist, hat Vorrang. Jeder hat seine eigenen Hinweise.
+Was gelernt wurde, steht unter Einstellungen → *Was die KI über euch weiß*; dort lässt es sich auch
+vergessen. Dort kann man außerdem die Größe des **Geschirrs** eintragen (Teller-Durchmesser,
+Schüssel, Glas) – die KI nimmt das als Größenvergleich, wenn ein Teller oder Glas auf dem Foto ist. Die
+Hinweise machen eine Schätzung nur um Bruchteile eines Cents teurer.
+
 ## Kürzlich gegessen und Favoriten
 
 Oben im Dialog „Mahlzeit erfassen“ gibt es zwei Reiter:
@@ -339,6 +420,12 @@ Oben im Dialog „Mahlzeit erfassen“ gibt es zwei Reiter:
 - **⭐ Favoriten**: nur die gespeicherten Gerichte. Antippen öffnet sie zum Anpassen der Mengen.
 
 Die App merkt sich, welcher Reiter zuletzt offen war.
+
+**Suchen:** Über der Liste *Kürzlich gegessen* steht ein Suchfeld. Ab zwei Buchstaben („lasa“) zeigt
+es passende Gerichte aus **allen** bisherigen Einträgen, nicht nur aus den letzten 90 Tagen – gesucht
+wird im Namen und in der Beschreibung; mehrere Wörter müssen alle vorkommen. Die Treffer funktionieren
+wie oben: antippen trägt sie nochmal ein, lange drücken wählt die Portion. Feld leeren zeigt wieder
+die letzten Gerichte.
 
 Favoriten sind für das, was du oft aus denselben Zutaten machst (Müsli, Bowl, Salat …): unter
 *Favoriten* auf *＋ Neues Gericht* tippen oder bei einer eingetragenen Mahlzeit *⭐ Als Favorit
@@ -367,8 +454,14 @@ fotografieren (nah ran, scharf) – oder die Nummer darunter eintippen. Die App 
 Pi und holt die Nährwerte pro 100 g/ml bei [Open Food Facts](https://world.openfoodfacts.org), einer
 freien Datenbank. Dann die Menge eingeben oder antippen (Portion, 100 g, ganze Packung) – fertig,
 ohne KI und ohne Kosten. Geschickt wird nur die Barcode-Nummer; das Foto bleibt nicht gespeichert,
-gefundene Produkte merkt sich die App 30 Tage. Fehlt ein Produkt dort, einfach normal ein Foto
-vom Essen machen.
+gefundene Produkte merkt sich die App 30 Tage.
+
+**Unbekannte Packung:** Kennt Open Food Facts die Nummer nicht, bietet die App an, die
+**Nährwerttabelle zu fotografieren** (optional mit Namen, z. B. „Proteinriegel Schoko“). Die KI liest
+die Werte pro 100 g bzw. 100 ml ab (etwa 1–2 Cent), und die App speichert das Produkt dauerhaft unter
+dieser Nummer – beim nächsten Scan ist es sofort da, für alle Benutzer und ohne KI. Danach geht es
+weiter wie bei jedem Produkt (Menge wählen, eintragen). Das Foto selbst wird nicht gespeichert. Ist
+eine abgelesene Zahl falsch, die Tabelle einfach noch einmal fotografieren – das ersetzt die Werte.
 
 **Gemeinsam gegessen:** Beim Eintragen unter *Gemeinsam gegessen?* den anderen Benutzer wählen
 und dessen Portion im Vergleich zur eigenen (½ bis 1½). Die KI schätzt einmal – die eigene Portion
@@ -449,7 +542,7 @@ Vorsätze.
 
 Ist ein automatischer Bericht fertig, kommt eine Mitteilung wie bei jeder App
 („📊 Dein Wochenbericht ist da – 7/10: …“ bzw. „🗓️ Dein Monatsbericht für November ist da“);
-Antippen öffnet den Bericht. Wer die Datensicherung verwaltet (der zuerst angelegte Benutzer),
+Antippen öffnet den Bericht. Dazu kommen Etappen zum [Zielgewicht](#verbrauch-aktivität-und-gewicht). Wer die Datensicherung verwaltet (der zuerst angelegte Benutzer),
 bekommt außerdem eine Warnung, falls die nächtliche Sicherung fehlschlägt – siehe
 [Datensicherung](#datensicherung).
 

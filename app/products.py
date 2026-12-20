@@ -133,8 +133,52 @@ def _fetch(code: str) -> dict | None:
     return data["product"]
 
 
+def from_label(code: str, label: dict, name_hint: str | None = None) -> dict | None:
+    """Produkt aus einer abgelesenen Nährwerttabelle (siehe ai.read_label); None, wenn nichts lesbar war."""
+    kcal = _number(label.get("kcal_100"))
+    if not label.get("is_label") or kcal is None or kcal > 950:
+        return None
+
+    def per100(key: str) -> float | None:
+        value = _number(label.get(key))
+        return round(value, 1) if value is not None and value <= 100 else None  # -1 = fehlt
+
+    serving = _number(label.get("serving"))
+    name = " ".join(str(label.get("name") or name_hint or "").split())
+    return {
+        "code": code,
+        "name": name[:100] or f"Produkt {code}",
+        "brand": None,
+        "unit": "ml" if label.get("unit") == "ml" else "g",
+        "kcal_100": round(kcal, 1),
+        "protein_100": per100("protein_100"),
+        "carbs_100": per100("carbs_100"),
+        "fat_100": per100("fat_100"),
+        "fiber_100": per100("fiber_100"),
+        "sugar_100": per100("sugar_100"),
+        "serving": round(serving) if serving and 1 <= serving <= 3000 else None,
+        "package": None,
+        "quantity": None,
+        "source": "foto",
+    }
+
+
+def save_own(conn: sqlite3.Connection, product: dict, user_id: int) -> None:
+    """Eigenes Produkt dauerhaft speichern (ohne commit) – Open Food Facts überschreibt es nicht."""
+    conn.execute(
+        """INSERT INTO own_products (code, data_json, user_id) VALUES (?, ?, ?)
+           ON CONFLICT(code) DO UPDATE SET data_json = excluded.data_json, user_id = excluded.user_id,
+           created_at = datetime('now')""",
+        (product["code"], json.dumps(product, ensure_ascii=False), user_id),
+    )
+
+
 def lookup(conn: sqlite3.Connection, code: str) -> dict:
-    """Produkt zur Nummer, aus dem Zwischenspeicher oder von Open Food Facts. Wirft NotFound/ProductError."""
+    """Produkt zur Nummer: eigenes (abfotografiertes) Produkt, sonst aus dem Zwischenspeicher oder von
+    Open Food Facts. Wirft NotFound/ProductError."""
+    own = conn.execute("SELECT data_json FROM own_products WHERE code = ?", (code,)).fetchone()
+    if own is not None:
+        return json.loads(own["data_json"])
     row = conn.execute("SELECT data_json, fetched_at FROM products WHERE code = ?", (code,)).fetchone()
     now = datetime.now()
     if row is not None:

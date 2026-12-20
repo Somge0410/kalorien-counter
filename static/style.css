@@ -934,3 +934,28 @@ details.unusual p { margin: 8px 0 0; color: var(--muted); line-height: 1.45; }
 .input-row { display: flex; gap: 8px; }
 .input-row input { flex: 1; min-width: 0; }
 .input-row .btn { flex: none; }
+
+/* Zutat ergänzen */
+.item-add { margin: 6px 0 2px; }
+.item-add .link-btn { padding-left: 0; }
+.item-add-form {
+  display: flex; flex-direction: column; gap: 8px; padding: 10px; margin-top: 4px;
+  background: var(--soft); border: 1px solid var(--line); border-radius: var(--radius-sm);
+}
+.item-add-form input { width: 100%; }
+.item-add-form .ie-actions .hint { margin: 0; font-size: 0.78rem; flex: 1 1 140px; }
+
+/* Suche in „Kürzlich“ */
+.quick-search { width: 100%; margin-bottom: 8px; }
+
+/* Nährwerttabelle fotografieren */
+.label-offer { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.label-offer .label-pick { display: flex; justify-content: center; width: 100%; cursor: pointer; }
+
+/* Was die KI über euch weiß */
+.dish-row { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.dish-row .field span { font-size: 0.78rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dish-row input { width: 100%; }
+.learned-title { margin-top: 16px; }
+.learned-list { margin: 4px 0 8px; padding-left: 18px; font-size: 0.85rem; color: var(--muted); }
+.learned-list li { margin: 2px 0; }

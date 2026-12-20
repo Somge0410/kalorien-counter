@@ -213,9 +213,24 @@ def _get_client() -> anthropic.Anthropic:
     return _client
 
 
-def _prompt_text(description: str | None, meal_type: str, eaten_at: str, has_image: bool) -> str:
+def _prompt_text(
+    description: str | None,
+    meal_type: str,
+    eaten_at: str,
+    has_image: bool,
+    hints: list[str] | None = None,
+    dishes: str | None = None,
+) -> str:
     when = eaten_at.replace("T", " um ")
     lines = [f"Mahlzeit: {MEAL_TYPE_LABELS.get(meal_type, meal_type)} am {when} Uhr."]
+    if dishes:
+        lines.append(f"Geschirr in diesem Haushalt (als Größenhinweis, wenn es auf dem Foto zu sehen ist): {dishes}.")
+    if hints:
+        lines.append(
+            "Frühere Korrekturen dieses Nutzers an deinen Schätzungen – nur berücksichtigen, wenn die Zutat in "
+            "dieser Mahlzeit vorkommt; was auf dem Foto oder in der Beschreibung klar erkennbar ist, hat Vorrang:"
+        )
+        lines.extend(f"- {hint}" for hint in hints)
     if description:
         lines.append(f"Beschreibung des Nutzers: {description}")
     else:
@@ -233,6 +248,8 @@ def estimate(
     eaten_at: str,
     model: str,
     effort: str,
+    hints: list[str] | None = None,
+    dishes: str | None = None,
 ) -> dict:
     """Gibt das Schätzergebnis als dict (siehe RESULT_SCHEMA) plus 'model' zurück."""
     if config.FAKE_AI:
@@ -250,7 +267,9 @@ def estimate(
                 },
             }
         )
-    content.append({"type": "text", "text": _prompt_text(description, meal_type, eaten_at, bool(image_jpeg))})
+    content.append(
+        {"type": "text", "text": _prompt_text(description, meal_type, eaten_at, bool(image_jpeg), hints, dishes)}
+    )
 
     result = _request(
         model, effort, SYSTEM_PROMPT, content, RESULT_SCHEMA, "Die KI hat die Schätzung für dieses Bild abgelehnt."
@@ -401,6 +420,95 @@ def ingredients(text: str, model: str) -> dict:
     if not isinstance(result.get("items"), list):
         raise AIError("Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.", usage=result.get("usage"))
     return result
+
+
+# ---------------------------------------------------------------- Nährwerttabelle abfotografieren
+
+LABEL_SYSTEM_PROMPT = """\
+Du liest für ein privates Ernährungstagebuch die Nährwerttabelle einer Lebensmittelverpackung von \
+einem Foto ab. Open Food Facts kennt den Barcode nicht, deshalb wird das Produkt mit deinen Werten \
+gespeichert – lies genau ab und rate nichts dazu.
+
+So gehst du vor:
+- Nimm die Spalte „pro 100 g“ bzw. „pro 100 ml“, nicht die Werte pro Portion. Gibt es nur Werte pro \
+Portion, rechne auf 100 g bzw. 100 ml um.
+- kcal_100 ist die Energie in kcal (nicht kJ). Steht nur kJ da, teile durch 4,184.
+- protein_100, carbs_100 (Kohlenhydrate), fat_100, sugar_100 („davon Zucker“), fiber_100 \
+(Ballaststoffe) in Gramm. Fehlt eine Angabe, setze -1.
+- unit: „ml“ bei Getränken und Angaben pro 100 ml, sonst „g“.
+- name: der Produktname, wenn er auf dem Foto steht; sonst der Name aus dem Hinweis des Nutzers; sonst \
+eine kurze Beschreibung („Proteinriegel Schoko“). Mit Marke, wenn erkennbar.
+- serving: die Portionsgröße in g bzw. ml, wenn eine angegeben ist, sonst 0.
+- is_label: false, wenn auf dem Foto keine lesbare Nährwerttabelle ist (dann alle Zahlen 0).\
+"""
+
+LABEL_SCHEMA = {
+    "type": "object",
+    "properties": {
+        "is_label": {"type": "boolean"},
+        "name": {"type": "string"},
+        "unit": {"type": "string", "enum": ["g", "ml"]},
+        "kcal_100": {"type": "number"},
+        "protein_100": {"type": "number"},
+        "carbs_100": {"type": "number"},
+        "fat_100": {"type": "number"},
+        "fiber_100": {"type": "number"},
+        "sugar_100": {"type": "number"},
+        "serving": {"type": "number"},
+    },
+    "required": [
+        "is_label", "name", "unit", "kcal_100", "protein_100", "carbs_100", "fat_100", "fiber_100", "sugar_100",
+        "serving",
+    ],
+    "additionalProperties": False,
+}
+
+
+def read_label(image_jpeg: bytes, name_hint: str | None, model: str) -> dict:
+    """Nährwerte pro 100 g/ml von einem Foto der Nährwerttabelle: dict nach LABEL_SCHEMA plus 'model', 'usage'."""
+    if config.FAKE_AI:
+        return _fake_label(name_hint, model)
+    text = "Lies die Nährwerttabelle ab."
+    if name_hint:
+        text += f" Hinweis des Nutzers zum Produkt: {name_hint}"
+    content = [
+        {
+            "type": "image",
+            "source": {
+                "type": "base64",
+                "media_type": "image/jpeg",
+                "data": base64.standard_b64encode(image_jpeg).decode("ascii"),
+            },
+        },
+        {"type": "text", "text": text},
+    ]
+    result = _request(
+        model, "low", LABEL_SYSTEM_PROMPT, content, LABEL_SCHEMA, "Die KI hat das Ablesen der Nährwerttabelle abgelehnt."
+    )
+    try:
+        float(result["kcal_100"])
+    except (ValueError, TypeError, KeyError) as exc:
+        raise AIError(
+            "Die Antwort der KI konnte nicht gelesen werden. Bitte erneut versuchen.", usage=result.get("usage")
+        ) from exc
+    return result
+
+
+def _fake_label(name_hint: str | None, model: str) -> dict:
+    return {
+        "is_label": True,
+        "name": name_hint or "Testprodukt (Testmodus)",
+        "unit": "g",
+        "kcal_100": 380.0,
+        "protein_100": 20.0,
+        "carbs_100": 45.0,
+        "fat_100": 12.0,
+        "fiber_100": -1,
+        "sugar_100": 18.0,
+        "serving": 50,
+        "model": model,
+        "usage": _fake_usage(model, 1600, 200),
+    }
 
 
 # ---------------------------------------------------------------- Wochenbericht

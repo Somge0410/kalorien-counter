@@ -20,6 +20,7 @@ CREATE TABLE IF NOT EXISTS users (
     target_weight_kg REAL,                  -- Zielgewicht (optional)
     target_start_kg  REAL,                  -- Gewicht, als das Ziel gesetzt wurde (für den Fortschritt)
     target_set_on    TEXT,
+    target_milestones TEXT,                 -- schon gemeldete Meilensteine zum Zielgewicht (JSON-Liste)
     created_at    TEXT NOT NULL DEFAULT (datetime('now'))
 );
 
@@ -155,6 +156,28 @@ CREATE TABLE IF NOT EXISTS products (
     data_json  TEXT,
     fetched_at TEXT NOT NULL
 );
+
+-- Eigene Produkte: Nährwerttabelle abfotografiert, weil Open Food Facts den Barcode nicht kennt
+CREATE TABLE IF NOT EXISTS own_products (
+    code       TEXT PRIMARY KEY,
+    data_json  TEXT NOT NULL,
+    user_id    INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+);
+
+-- Korrekturen an Zutaten der KI-Schätzung – fließen als Hinweise in künftige Schätzungen ein
+CREATE TABLE IF NOT EXISTS item_corrections (
+    id          INTEGER PRIMARY KEY,
+    user_id     INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    meal_id     INTEGER NOT NULL REFERENCES meals(id) ON DELETE CASCADE,
+    name        TEXT NOT NULL,
+    name_key    TEXT NOT NULL,          -- vereinheitlicht: „Kichererbsen, gekocht“ → „kichererbsen“
+    unit        TEXT NOT NULL,          -- g | ml | x (Vielfaches der Portion)
+    base_amount REAL NOT NULL,          -- 0 = nachträglich ergänzt
+    amount      REAL NOT NULL,          -- 0 = weggelassen
+    updated_at  TEXT NOT NULL DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS item_corrections_user ON item_corrections(user_id, name_key);
 """
 
 # Spalten, die nach der ersten Version dazugekommen sind – werden in bestehende Datenbanken eingefügt.
@@ -168,6 +191,7 @@ ADDED_USER_COLUMNS = {
     "target_weight_kg": "REAL",
     "target_start_kg": "REAL",
     "target_set_on": "TEXT",
+    "target_milestones": "TEXT",
 }
 
 
