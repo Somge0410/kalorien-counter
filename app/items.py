@@ -103,11 +103,13 @@ def name_key(name: str) -> str:
     return " ".join(text.casefold().split())[:80]
 
 
-def add(meal, items: list[dict], new_items: list[dict]) -> dict:
-    """Nachträglich ergänzte Zutaten anhängen. Gibt die neuen Werte der Mahlzeit zurück, items wird geändert."""
+def add(meal, items: list[dict], new_items: list[dict], extra: dict | None = None) -> dict:
+    """Nachträglich ergänzte Zutaten anhängen (mit `extra`, z. B. add_id, added_by). Gibt die neuen Werte der
+    Mahlzeit zurück, items wird geändert."""
     _materialize(items, meal)
     result = {"kcal": meal["kcal"] or 0, **{key: meal[key] for key in MACROS}}
     for item in new_items:
+        item = {**item, **(extra or {})}
         base = {"amount": item["amount"], "unit": item["unit"], "portion": item["portion"], "kcal": item["kcal"]}
         for key in MACROS:
             if key in item:
@@ -169,6 +171,8 @@ def view(item: dict) -> dict:
         "base_portion": base["portion"],
         "changed": bool(item.get("changed")),
         "added": bool(item.get("added")),
+        "added_by": item.get("added_by") if item.get("added") else None,
+        "add_id": item.get("add_id") if item.get("added") else None,
         "removed": amount == 0,
     }
 

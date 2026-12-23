@@ -1543,7 +1543,13 @@ function renderMealDetail(meal) {
             <tr class="item-row${item.changed ? " changed" : ""}${item.removed ? " removed" : ""}" data-index="${index}">
               <td><span class="item-name">${esc(item.name)}</span><span class="portion">${esc(item.portion)}${
                 item.added
-                  ? " <small>· ergänzt</small>"
+                  ? ` <small>· ergänzt${
+                      item.added_by
+                        ? ` von ${esc(item.added_by)}`
+                        : item.also_at.length
+                          ? `, auch bei ${esc(item.also_at.join(", "))}`
+                          : ""
+                    }</small>`
                   : item.changed && !item.removed
                     ? ` <small>· statt ${esc(item.base_portion)}</small>`
                     : ""
@@ -1791,6 +1797,12 @@ function showItemEditor(index) {
     <div class="ie-chips">${ITEM_FACTORS.map(
       ([factor, label]) => `<button type="button" data-ie-factor="${factor}">${label}</button>`,
     ).join("")}</div>
+    ${
+      item.added && item.also_at.length
+        ? `<label class="check ie-also"><input type="checkbox" id="ie-also" checked>
+            <span>Beim Entfernen auch bei ${esc(item.also_at.join(", "))} entfernen</span></label>`
+        : ""
+    }
     <div class="ie-actions">
       ${
         item.added
@@ -1877,6 +1889,15 @@ function showItemAdd() {
     <div class="item-add-form">
       <input type="text" id="item-add-text" maxlength="200" autocomplete="off" enterkeyhint="done"
         placeholder="z. B. 1 EL Olivenöl" aria-label="Zutat mit Menge">
+      ${(state.currentMeal.linked || [])
+        .map(
+          (link) => `
+        <label class="check item-add-also"><input type="checkbox" data-also="${link.meal_id}" checked>
+          <span>Auch bei ${esc(link.name)} ergänzen${
+            link.factor !== 1 ? ` <small>· passend zur Portion (${fmt(link.factor * 100)} %)</small>` : ""
+          }</span></label>`,
+        )
+        .join("")}
       <div class="ie-actions">
         <span class="hint">Mit Menge – die KI schlägt nur diese Zutat nach.</span>
         <span class="ie-right">
@@ -1902,11 +1923,14 @@ async function addMealItem() {
   if (!text) return toast("Bitte die Zutat mit Menge eintippen", true);
   const button = $('#item-add [data-action="item-add-ok"]');
   if (button.disabled) return;
+  const also = $$("#item-add [data-also]")
+    .filter((box) => box.checked)
+    .map((box) => Number(box.dataset.also));
   button.disabled = true;
   button.textContent = "Schlage nach …";
   input.disabled = true;
   try {
-    const updated = await api(`/api/meals/${meal.id}/items`, { method: "POST", json: { text } });
+    const updated = await api(`/api/meals/${meal.id}/items`, { method: "POST", json: { text, also } });
     const added = updated.items.slice(meal.items.length);
     if ($("#dlg-meal").open && state.currentMeal && state.currentMeal.id === updated.id) {
       state.currentMeal = updated;
@@ -1916,13 +1940,14 @@ async function addMealItem() {
     const names = added.map((item) => `${item.name} (${item.portion})`).join(", ");
     const diff = updated.kcal - meal.kcal;
     const first = meal.items.length;
-    toast(`${names || "Zutat"} ergänzt · +${fmt(diff)} kcal`, false, {
+    const alsoText = updated.also && updated.also.length ? ` · auch bei ${updated.also.map((a) => a.name).join(", ")}` : "";
+    toast(`${names || "Zutat"} ergänzt · +${fmt(diff)} kcal${alsoText}`, false, {
       label: "Rückgängig",
       run: async () => {
         try {
           let current = updated;
           for (let i = added.length - 1; i >= 0; i--) {
-            current = await api(`/api/meals/${updated.id}/items/${first + i}`, { method: "DELETE" });
+            current = await api(`/api/meals/${updated.id}/items/${first + i}?also=1`, { method: "DELETE" });
           }
           if ($("#dlg-meal").open && state.currentMeal && state.currentMeal.id === current.id) {
             state.currentMeal = current;
@@ -1949,15 +1974,17 @@ async function deleteAddedItem() {
   const edit = state.itemEdit;
   const meal = state.currentMeal;
   if (!edit || !meal || meal.id !== edit.mealId) return;
+  const also = $("#ie-also") && $("#ie-also").checked ? "?also=1" : "";
   try {
-    const updated = await api(`/api/meals/${meal.id}/items/${edit.index}`, { method: "DELETE" });
+    const updated = await api(`/api/meals/${meal.id}/items/${edit.index}${also}`, { method: "DELETE" });
     state.itemEdit = null;
     if ($("#dlg-meal").open && state.currentMeal && state.currentMeal.id === updated.id) {
       state.currentMeal = updated;
       renderMealDetail(updated);
     }
     loadDay();
-    toast(`${edit.item.name} entfernt · −${fmt(meal.kcal - updated.kcal)} kcal`);
+    const alsoText = updated.also && updated.also.length ? ` · auch bei ${updated.also.join(", ")}` : "";
+    toast(`${edit.item.name} entfernt · −${fmt(meal.kcal - updated.kcal)} kcal${alsoText}`);
   } catch (err) {
     toast(err.message, true);
   }

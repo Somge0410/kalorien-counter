@@ -942,7 +942,7 @@ details.unusual p { margin: 8px 0 0; color: var(--muted); line-height: 1.45; }
   display: flex; flex-direction: column; gap: 8px; padding: 10px; margin-top: 4px;
   background: var(--soft); border: 1px solid var(--line); border-radius: var(--radius-sm);
 }
-.item-add-form input { width: 100%; }
+.item-add-form input[type="text"] { width: 100%; }
 .item-add-form .ie-actions .hint { margin: 0; font-size: 0.78rem; flex: 1 1 140px; }
 
 /* Suche in „Kürzlich“ */
@@ -959,3 +959,7 @@ details.unusual p { margin: 8px 0 0; color: var(--muted); line-height: 1.45; }
 .learned-title { margin-top: 16px; }
 .learned-list { margin: 4px 0 8px; padding-left: 18px; font-size: 0.85rem; color: var(--muted); }
 .learned-list li { margin: 2px 0; }
+
+/* Zutat auch beim anderen ergänzen/entfernen */
+.item-add-also, .ie-also { margin: 0; font-size: 0.85rem; }
+.item-add-also small { color: var(--muted); }

@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS meals (
     ai_cost_usd REAL,                       -- ungefähre KI-Kosten dieser Mahlzeit (alle Schätzungen)
     recipe_id   INTEGER REFERENCES recipes(id) ON DELETE SET NULL,  -- aus „Meine Gerichte“ eingetragen
     shared_from INTEGER,                    -- „Gemeinsam gegessen“: id der Mahlzeit, von der das hier eine Kopie ist
+    share_factor REAL,                      -- … und die Portion im Vergleich dazu (0,5 = halb so viel)
     created_at  TEXT NOT NULL DEFAULT (datetime('now')),
     updated_at  TEXT
 );
@@ -201,6 +202,7 @@ ADDED_MEAL_COLUMNS = {
     "ai_cost_usd": "REAL",
     "recipe_id": "INTEGER REFERENCES recipes(id) ON DELETE SET NULL",
     "shared_from": "INTEGER",
+    "share_factor": "REAL",
 }
 
 

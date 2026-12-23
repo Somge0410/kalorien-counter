@@ -6,6 +6,7 @@ import io
 import json
 import logging
 import sqlite3
+import uuid
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
 from typing import Literal
@@ -130,18 +131,53 @@ def optional_grams(value) -> float | None:
     return round(number, 1) if 0 <= number <= 2000 else None
 
 
+def share_ratio(copy: sqlite3.Row, source: sqlite3.Row) -> float:
+    """Portion der Kopie im Vergleich zur Vorlage: gespeichert, bei älteren Kopien aus der KI-Schätzung abgeleitet."""
+    factor = copy["share_factor"]
+    if not factor and copy["kcal_ai"] and source["kcal_ai"]:
+        factor = copy["kcal_ai"] / source["kcal_ai"]
+    if not factor or not 0.1 <= factor <= 10:
+        return 1.0
+    return 1.0 if abs(factor - 1) < 0.03 else round(factor, 2)
+
+
+def linked_meals(conn: sqlite3.Connection, meal: sqlite3.Row) -> list[dict]:
+    """Dieselbe Mahlzeit bei den anderen („Gemeinsam gegessen“, in beide Richtungen) – jeweils mit deren Portion
+    im Vergleich zu dieser (0,5 = halb so viel)."""
+    query = """SELECT m.*, u.display_name, u.username FROM meals m JOIN users u ON u.id = m.user_id
+               WHERE {} AND m.user_id != ? ORDER BY m.id"""
+    links = [
+        {"row": r, "factor": share_ratio(r, meal)}
+        for r in conn.execute(query.format("m.shared_from = ?"), (meal["id"], meal["user_id"]))
+    ]
+    if meal["shared_from"]:
+        source = conn.execute(query.format("m.id = ?"), (meal["shared_from"], meal["user_id"])).fetchone()
+        if source is not None:
+            links.append({"row": source, "factor": round(1 / share_ratio(meal, source), 2)})
+    return links
+
+
 def meal_out(conn: sqlite3.Connection | None, row: sqlite3.Row) -> dict:
-    """Mahlzeit für die App. Mit `conn` steht in `shared_to`, bei wem sie (per „Gemeinsam gegessen“) auch steht."""
-    shared_to = []
+    """Mahlzeit für die App. Mit `conn` steht in `shared_to`, bei wem sie (per „Gemeinsam gegessen“) auch steht,
+    und in `linked`, bei wem dieselbe Mahlzeit steht (auch die Vorlage, wenn das hier eine Kopie ist)."""
+    shared_to, linked, also_at = [], [], {}
     if conn is not None:
-        shared_to = [
-            {"user_id": r["user_id"], "name": person_name(r), "meal_id": r["id"]}
-            for r in conn.execute(
-                """SELECT m.id, m.user_id, u.display_name, u.username FROM meals m JOIN users u ON u.id = m.user_id
-                   WHERE m.shared_from = ? ORDER BY m.id""",
-                (row["id"],),
-            )
-        ]
+        for link in linked_meals(conn, row):
+            other = link["row"]
+            entry = {"user_id": other["user_id"], "name": person_name(other), "meal_id": other["id"]}
+            if other["shared_from"] == row["id"]:
+                shared_to.append(entry)
+            if other["status"] == "ok" and other["kcal"] is not None:
+                linked.append({**entry, "factor": link["factor"]})
+            for item in json.loads(other["items_json"] or "[]"):
+                if isinstance(item, dict) and item.get("added") and item.get("add_id"):
+                    also_at.setdefault(item["add_id"], []).append(entry["name"])
+    items = []
+    for item in json.loads(row["items_json"] or "[]"):
+        if isinstance(item, dict):
+            shown = meal_items.view(item)
+            shown["also_at"] = also_at.get(shown["add_id"], []) if shown["add_id"] else []
+            items.append(shown)
     image_url = thumb_url = None
     if row["image_file"]:
         version = row["image_file"][:8]
@@ -168,7 +204,7 @@ def meal_out(conn: sqlite3.Connection | None, row: sqlite3.Row) -> dict:
         "fiber_g": row["fiber_g"],
         "sugar_g": row["sugar_g"],
         "confidence": row["confidence"],
-        "items": [meal_items.view(item) for item in json.loads(row["items_json"] or "[]") if isinstance(item, dict)],
+        "items": items,
         "notes": row["ai_notes"],
         "model": row["ai_model"],
         "model_label": ai.model_label(row["ai_model"]),
@@ -176,6 +212,7 @@ def meal_out(conn: sqlite3.Connection | None, row: sqlite3.Row) -> dict:
         "recipe_id": row["recipe_id"],
         "shared_from": bool(row["shared_from"]),
         "shared_to": shared_to,
+        "linked": linked,
     }
 
 
@@ -714,6 +751,7 @@ def scaled_values(source: sqlite3.Row, factor: float) -> dict:
 
     items = json.loads(source["items_json"]) if source["items_json"] else []
     for item in items:
+        item.pop("added_by", None)  # in der Kopie ist es der eigene Eintrag
         if isinstance(item.get("kcal"), (int, float)):
             item["kcal"] = round(item["kcal"] * factor)
         if not same:
@@ -837,8 +875,9 @@ def share_meal(
         cur = conn.execute(
             """INSERT INTO meals (user_id, eaten_at, meal_type, description, image_file, status, is_food,
                                   dish_name, kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
-                                  fiber_g, sugar_g, confidence, items_json, ai_notes, ai_model, shared_from)
-               VALUES (?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                                  fiber_g, sugar_g, confidence, items_json, ai_notes, ai_model, shared_from,
+                                  share_factor)
+               VALUES (?, ?, ?, ?, ?, 'ok', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 partner["id"],
                 source["eaten_at"],
@@ -861,6 +900,7 @@ def share_meal(
                 notes,
                 source["ai_model"],
                 source["id"],
+                factor,
             ),
         )
     else:
@@ -1001,7 +1041,14 @@ def update_meal_item(
 
 
 def save_items(conn: sqlite3.Connection, meal: sqlite3.Row, items: list[dict], values: dict) -> dict:
-    """Geänderte Zutaten speichern; Korrekturen an KI-Schätzungen merken, damit die KI daraus lernt."""
+    """Geänderte Zutaten speichern und die Mahlzeit für die App zurückgeben."""
+    store_items(conn, meal, items, values)
+    conn.commit()
+    return meal_out(conn, get_meal(conn, meal["id"], meal["user_id"]))
+
+
+def store_items(conn: sqlite3.Connection, meal: sqlite3.Row, items: list[dict], values: dict) -> None:
+    """Geänderte Zutaten speichern (ohne commit); Korrekturen an KI-Schätzungen merken, damit die KI daraus lernt."""
     conn.execute(
         """UPDATE meals SET kcal = ?, protein_g = ?, carbs_g = ?, fat_g = ?, fiber_g = ?, sugar_g = ?,
                items_json = ?, updated_at = datetime('now') WHERE id = ?""",
@@ -1014,25 +1061,34 @@ def save_items(conn: sqlite3.Connection, meal: sqlite3.Row, items: list[dict], v
     )
     if meal["ai_model"] and meal["recipe_id"] is None:
         learn.sync(conn, meal["user_id"], meal["id"], items)
-    conn.commit()
-    return meal_out(conn, get_meal(conn, meal["id"], meal["user_id"]))
 
 
 class ItemAddIn(BaseModel):
     text: str = Field(min_length=1, max_length=200)
+    also: list[int] = Field(default_factory=list, max_length=5)  # dieselbe Mahlzeit bei anderen: dort auch ergänzen
 
 
 @app.post("/api/meals/{meal_id}/items")
 def add_meal_item(
     meal_id: int, body: ItemAddIn, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)
 ):
-    """Eine vergessene Zutat ergänzen („1 EL Olivenöl“): die KI schlägt nur diese Zutat nach."""
+    """Eine vergessene Zutat ergänzen („1 EL Olivenöl“): die KI schlägt nur diese Zutat nach. Mit `also` kommt sie
+    auch in dieselbe Mahlzeit bei den anderen („Gemeinsam gegessen“) – passend zu deren Portion."""
     meal = get_meal(conn, meal_id, user["id"])
     if meal["status"] != "ok":
         raise HTTPException(400, "Die Mahlzeit ist noch nicht geschätzt.")
     text = " ".join(body.text.split())
     if not text:
         raise HTTPException(400, "Bitte die Zutat eintippen, z. B. „1 EL Olivenöl“.")
+    links = {link["row"]["id"]: link for link in linked_meals(conn, meal)}
+    targets = []
+    for other_id in dict.fromkeys(body.also):
+        link = links.get(other_id)
+        if link is None:
+            raise HTTPException(400, "Diese Mahlzeit steht nicht gemeinsam bei jemand anderem.")
+        if link["row"]["status"] != "ok" or link["row"]["kcal"] is None:
+            raise HTTPException(400, f"Bei {person_name(link['row'])} ist die Mahlzeit noch nicht geschätzt.")
+        targets.append(link)
     try:
         result = ai.ingredients(text, ai_settings(conn)["model"])
     except ai.AIError as exc:
@@ -1052,22 +1108,61 @@ def add_meal_item(
     items = [item for item in json.loads(meal["items_json"] or "[]") if isinstance(item, dict)]
     if len(items) + len(found) > 40:
         raise HTTPException(400, "Mehr Zutaten passen in eine Mahlzeit nicht.")
-    values = meal_items.add(meal, items, recipes.totals(found)["items"])
-    return save_items(conn, meal, items, values)
+    add_ids = [uuid.uuid4().hex[:12] for _ in found]  # dieselbe Zutat bei beiden wiederfinden (zum Entfernen)
+
+    def with_ids(new_items: list[dict]) -> list[dict]:
+        return [{**item, "add_id": add_id} for item, add_id in zip(new_items, add_ids)]
+
+    store_items(conn, meal, items, meal_items.add(meal, items, with_ids(recipes.totals(found)["items"])))
+    also = []
+    for link in targets:
+        other = link["row"]
+        other_items = [item for item in json.loads(other["items_json"] or "[]") if isinstance(item, dict)]
+        amounts = [ingredient["amount"] * link["factor"] for ingredient in found]
+        values = meal_items.add(
+            other, other_items, with_ids(recipes.totals(found, amounts)["items"]), {"added_by": person_name(user)}
+        )
+        store_items(conn, other, other_items, values)
+        also.append({"name": person_name(other), "meal_id": other["id"], "kcal": values["kcal"] - other["kcal"]})
+    conn.commit()
+    out = meal_out(conn, get_meal(conn, meal_id, user["id"]))
+    out["also"] = also
+    return out
 
 
 @app.delete("/api/meals/{meal_id}/items/{index}")
-def remove_meal_item(meal_id: int, index: int, user=Depends(current_user), conn: sqlite3.Connection = Depends(db.get_db)):
-    """Eine ergänzte Zutat wieder entfernen."""
+def remove_meal_item(
+    meal_id: int,
+    index: int,
+    also: bool = False,
+    user=Depends(current_user),
+    conn: sqlite3.Connection = Depends(db.get_db),
+):
+    """Eine ergänzte Zutat wieder entfernen – mit `also` auch bei den anderen, wenn sie dort mit ergänzt wurde."""
     meal = get_meal(conn, meal_id, user["id"])
     items = [item for item in json.loads(meal["items_json"] or "[]") if isinstance(item, dict)]
     if not 0 <= index < len(items):
         raise HTTPException(404, "Diesen Bestandteil gibt es nicht.")
+    add_id = items[index].get("add_id")
     try:
         values = meal_items.remove(meal, items, index)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from None
-    return save_items(conn, meal, items, values)
+    store_items(conn, meal, items, values)
+    removed_at = []
+    if also and add_id:
+        for link in linked_meals(conn, meal):
+            other = link["row"]
+            other_items = [item for item in json.loads(other["items_json"] or "[]") if isinstance(item, dict)]
+            found = [i for i, item in enumerate(other_items) if item.get("added") and item.get("add_id") == add_id]
+            if not found:
+                continue
+            store_items(conn, other, other_items, meal_items.remove(other, other_items, found[0]))
+            removed_at.append(person_name(other))
+    conn.commit()
+    out = meal_out(conn, get_meal(conn, meal_id, user["id"]))
+    out["also"] = removed_at
+    return out
 
 
 class ReanalyzeIn(BaseModel):
@@ -1202,6 +1297,7 @@ def insert_product_meal(
     meal_type: str,
     extra_note: str = "",
     shared_from: int | None = None,
+    share_factor: float | None = None,
 ) -> tuple[int, int]:
     """Legt eine Mahlzeit aus einer Packung an (ohne commit). Gibt (id, kcal) zurück."""
     values = products.portion(product, amount)
@@ -1217,8 +1313,8 @@ def insert_product_meal(
     cur = conn.execute(
         """INSERT INTO meals (user_id, eaten_at, meal_type, description, status, is_food, dish_name,
                               kcal, kcal_ai, kcal_min, kcal_max, protein_g, carbs_g, fat_g,
-                              fiber_g, sugar_g, confidence, items_json, ai_notes, shared_from)
-           VALUES (?, ?, ?, ?, 'ok', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'hoch', ?, ?, ?)""",
+                              fiber_g, sugar_g, confidence, items_json, ai_notes, shared_from, share_factor)
+           VALUES (?, ?, ?, ?, 'ok', 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'hoch', ?, ?, ?, ?)""",
         (
             user_id,
             eaten_at,
@@ -1249,6 +1345,7 @@ def insert_product_meal(
             ),
             note,
             shared_from,
+            share_factor,
         ),
     )
     return cur.lastrowid, values["kcal"]
@@ -1287,6 +1384,7 @@ def create_product_meal(
             meal_type,
             extra_note=f"Gemeinsam gegessen – von {person_name(user)} mit eingetragen.",
             shared_from=meal_id,
+            share_factor=round(partner_amount / body.amount, 3),
         )
         conn.execute(
             "UPDATE meals SET ai_notes = ai_notes || char(10) || char(10) || ? WHERE id = ?",

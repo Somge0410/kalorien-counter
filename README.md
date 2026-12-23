@@ -399,6 +399,13 @@ den Zutaten auf **＋ Zutat ergänzen** tippen und mit Menge eintippen, z. B. �
 Kalorien und Nährwerte kommen zur Mahlzeit dazu. Danach steht unten kurz *Rückgängig*; später entfernt
 man eine ergänzte Zutat mit langem Drücken → *Entfernen*.
 
+Steht die Mahlzeit per *Gemeinsam gegessen* auch beim anderen, gibt es beim Ergänzen den Haken
+**Auch bei … ergänzen** (vorausgewählt). Die Menge passt die App an dessen Portion an: Hatte der andere
+die halbe Portion, kommen dort 5 g statt 10 g Öl dazu. Die KI wird dafür nur einmal gefragt. Beim
+anderen steht die Zutat dann als „ergänzt von …“. Das geht in beide Richtungen – auch aus der Kopie
+heraus, die jemand für einen mit eingetragen hat. *Rückgängig* nimmt die Zutat bei beiden wieder heraus;
+beim späteren *Entfernen* entscheidet der Haken **Auch bei … entfernen**, ob sie beim anderen bleibt.
+
 **Die KI lernt mit:** Jede geänderte, weggelassene oder ergänzte Zutat merkt sich die App. Kommt dieselbe
 Korrektur mindestens zweimal vor (im letzten halben Jahr), bekommt die KI sie bei deinen künftigen
 Schätzungen als Hinweis mit – z. B. „Haferflocken: tatsächlich meist 70 g, geschätzt 50 g“, „Parmesan
